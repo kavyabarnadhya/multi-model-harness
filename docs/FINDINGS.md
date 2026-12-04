@@ -16,8 +16,23 @@
   - The common false positive (every model that answered flagged it): "TIFF file handle left open before `unlink`". Pillow does keep TIFF handles open after loading, but the code had already run on Windows without error. grok-4.5 also flagged a wrap-around at 180° longitude that is correct.
   - No model found the rings or glow bugs from the diff alone; the run that did (grok-4.5, 30 Nov) had repo context.
   - One diff only: indicative, not a benchmark.
+- **Second round, with the hook's new review input** (diff plus the full current text of the 5 changed files, 1,554 lines; the hook's own review prompt). Both runs went in parallel, so the times are wall clock under shared load.
+
+  | Model | Seconds | Tokens in / out (thinking) | Flagged | Real |
+  |---|---|---|---|---|
+  | gemini-4-hydrogen-high | 140 | 48.4K / 28.0K (27.0K) | 4 | 3 |
+  | grok-4.5 | 112 | 31.7K / 6.6K (6.4K) | 3 | 2 |
+
+  - Context helped Grok: it now found the missing border (1 to 2 real). Gemini found the same 3 real bugs as from the diff alone, with a sharper fix for the border; it still flagged the TIFF handle.
+  - **Neither model caught the rings-under-3-points or glow-carried-over bugs, even with the full files.** Only the 30 Nov grok-4.5 run that explored the repo itself found them. Full files are cheap context, not a substitute for a reviewer that follows calls across files.
 - **New defaults:** `ask-gemini` uses `gemini-4-hydrogen-<effort>` with effort read=low, review=high, code=high (`--effort`, `--model` or `GEMINI_FAMILY` override). `ask-helper` tries Gemini first for every task, Grok as backup. Reviews by Gemini are labelled "Gemini Hydrogen review".
 - **Model fallback:** if agy rejects the default model and no `--model` was given, `ask-gemini` reads `agy models`, picks the same effort (else the first listed), retries once, and adds "(default X not offered; picked from agy models)" to its first line. An explicit `--model` that agy rejects still fails with exit 3.
+
+## Update, 5 Dec 2026: two review practices adopted in the Stop hook
+- **Review input = diff + changed files.** A bare diff hides the code around each hunk, so the reviewer guesses at callers and state. `make_diff` now appends the full current text of each tracked file the diff modifies, under `=== Full file (context): path ===`, after the diff: same exclusions as the diff (secrets, lockfiles, `HANDOFF.md`), text files under 200 KB only, deleted files left out, about 4,000 lines in all (`HARNESS_REVIEW_MAX_LINES`). Files that don't fit are named at the end. The prompt says the files are context and asks only for bugs in, or caused by, the changed lines. Measured effect: see the second table above.
+- **No review when Claude ends on a question.** A blocking review on a turn that ends with a question to the user makes the user wait for an answer to nothing. The Stop hook input carries `last_assistant_message` (the text of Claude's final reply); when its last non-empty line ends with `?`, the hook exits without reviewing and without touching the review record, so the review runs at the next real finish. Logged as `result=skipped-question`; `helper-smoke` checks it.
+- **Source:** Claude Code hooks reference, Stop input (`stop_hook_active`, `last_assistant_message`): https://code.claude.com/docs/en/hooks#stop (read 5 Dec 2026). Both practices were the owner's request; no other outside source was used.
+- **Test trap:** in Claude Code's Bash tool on this PC, a doubled backslash inside a command (even in a quoted heredoc) reached the program as a single backslash, so hand-made hook JSON with escaped Windows paths was invalid and the hook silently did nothing. Use forward slashes (`C:/tmp/x`) in test JSON.
 
 ## Update, 4 Dec 2026: rules alone didn't make Claude delegate, so hooks do it
 - **What we saw:** three weeks after the CLAUDE.md rules went live, a sample of recent sessions on the PC (the last 100 replies in each of 4 project sessions) had **no helper calls at all**. The only helper calls were in the session that worked on this repo. Claude's quota still ran out first.
