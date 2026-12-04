@@ -30,8 +30,9 @@ case "$hook" in "$HOME"/*) hook="\$HOME/${hook#"$HOME"/}" ;; esac
 # CLAUDE_CODE_GIT_BASH_PATH names it, so record this bash in the settings' env.
 gitbash=""
 if command -v cygpath > /dev/null 2>&1 && [ -z "${CLAUDE_CODE_GIT_BASH_PATH:-}" ]; then
-  root=$(cygpath -w / 2> /dev/null)
-  [ -f "$(cygpath -u "$root")/bin/bash.exe" ] && gitbash="${root%\\}\\bin\\bash.exe"
+  # Test the Windows form: cygpath -u maps Git's root back to "/", and "//bin/bash.exe" never exists.
+  root=$(cygpath -m / 2> /dev/null); root=${root%/}
+  [ -n "$root" ] && [ -f "$root/bin/bash.exe" ] && gitbash=$(cygpath -w "$root/bin/bash.exe")
 fi
 
 mkdir -p "$(dirname "$settings")"
