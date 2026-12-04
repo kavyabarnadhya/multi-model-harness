@@ -1,8 +1,10 @@
 {
   "permissions": {
     "allow": [
+      "Bash(ask-helper:*)",
       "Bash(ask-gemini:*)",
       "Bash(ask-grok:*)",
+      "Bash(helper-stats:*)",
       "Bash(git diff:*)"
     ]
   }

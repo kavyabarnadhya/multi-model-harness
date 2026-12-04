@@ -24,10 +24,18 @@ you ──► Claude Code ──┬─► ask-grok   ──► grok -p ...  (X /
 | Code review / second opinion | Grok | Gemini Flash (labelled as such) | Claude reviews itself |
 | Writing code (only when Claude's usage is high, or on request) | Grok | Gemini | Claude writes it |
 
-**Delegation follows real usage.** At the start of a task, Claude checks its own plan limits (5-hour and weekly %, from the desktop app) and `helper-stats --brief`, then picks a level:
-- **normal:** helpers read, review, triage and draft.
+**It runs on its own.** `harness-install-hooks` adds three Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
+- **Session start:** Claude gets the delegation level, which helpers are up and last week's usage split, and is told to read `HANDOFF.md` if the repo has one.
+- **Every prompt:** a one-line reminder (`[helpers] level conserve | grok ok, gemini quota until 18:20`).
+- **Before Claude finishes a turn:** if the repo has 50+ changed lines since the last review, the Stop hook sends the diff to a helper and hands Claude the result to act on. Lockfiles, `.env` and secret-looking files are never sent. If both helpers are out, Claude reviews it itself.
+
+The level is **conserve** by default:
+- **normal:** helpers read, triage and draft.
 - **conserve:** helpers also draft tests and boilerplate.
 - **max:** helpers write any well-specified code in worktrees; Claude keeps planning, architecture, core logic and verification.
+- **off:** the hooks stay silent.
+
+Change it with `echo max > ~/.cache/ask-helpers/level` (or `HARNESS_LEVEL`), per task in your prompt ("helpers: max", "no helpers"), or per repo with `git config harness.autoReview false`. Cloud sessions (Claude Code on the web without your computer) have no signed-in helpers, so the hooks do nothing there; use Remote Control to run phone and web sessions on your computer.
 
 `helper-stats` shows runs and tokens for all three (Claude from its local transcripts, the helpers from a usage ledger) so you can see whether the shift is happening. `ask-helper` routes each task to the right helper and falls back automatically.
 
@@ -57,7 +65,7 @@ Either helper is optional. If you only have one, the fallback rules still work.
      Then run `grok login` and choose the account that holds your subscription. Afterwards, `grok models` should list models.
 2. **Install the wrappers.** Use any folder on Git Bash's PATH; `~/bin` is on it by default.
    ```bash
-   mkdir -p ~/bin && cp bin/* ~/bin/ && chmod +x ~/bin/ask-* ~/bin/helper-*
+   mkdir -p ~/bin && cp bin/* ~/bin/ && chmod +x ~/bin/ask-* ~/bin/helper-* ~/bin/harness-*
    ask-gemini --status && ask-grok --status
    ```
 3. **Try a call each:**
@@ -67,7 +75,12 @@ Either helper is optional. If you only have one, the fallback rules still work.
    ```
 4. **Teach Claude the rules.** Copy [templates/CLAUDE.md](templates/CLAUDE.md) into `~/.claude/CLAUDE.md`, or append it to your existing file. Edit the job table to suit you.
 5. **Stop the permission prompts.** Merge [templates/settings-allow.json](templates/settings-allow.json) into `permissions.allow` in `~/.claude/settings.json`.
-6. **Optional:** git-ignore progress notes everywhere with `echo HANDOFF.md >> ~/.config/git/ignore`.
+6. **Turn on the hooks** so every session delegates without being asked:
+   ```bash
+   harness-install-hooks          # safe to re-run; --remove takes them out, --dry-run shows the result
+   ```
+   It keeps a backup of `settings.json` and leaves your other hooks alone. Open a new session and run `/hooks` to see them; every hook run is logged in `~/.cache/ask-helpers/hooks.log`.
+7. **Optional:** git-ignore progress notes everywhere with `echo HANDOFF.md >> ~/.config/git/ignore`.
 
 New Claude Code sessions pick up the rules. Override them per repo in that repo's CLAUDE.md/AGENTS.md, or per task in your prompt ("use Grok", "no helpers").
 
@@ -81,7 +94,9 @@ ask-<helper> [--task review|read|code] [--cwd DIR] [--timeout SECONDS] [--model 
 ask-<helper> --task code --worktree NAME [--cwd REPO] PROMPT...
 ask-<helper> --list-worktrees | --discard NAME   [--cwd REPO]
 ask-<helper> --status | --reset          (add --effort low|medium|high to change thinking effort)
-helper-smoke                                 (end-to-end check of both helpers, under 2 min)
+helper-smoke                                 (end-to-end check of both helpers and the hooks, a few minutes)
+harness-install-hooks [--remove] [--dry-run] (register the hooks in ~/.claude/settings.json)
+harness-hook session-start|prompt|stop       (called by Claude Code, hook JSON on stdin)
 ```
 
 - Piped input is appended to the prompt.

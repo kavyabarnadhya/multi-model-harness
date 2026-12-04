@@ -1,5 +1,22 @@
 # Findings (November 2026)
 
+## Update, 4 Dec 2026: rules alone didn't make Claude delegate, so hooks do it
+- **What we saw:** three weeks after the CLAUDE.md rules went live, a sample of recent sessions on the PC (the last 100 replies in each of 4 project sessions) had **no helper calls at all**. The only helper calls were in the session that worked on this repo. Claude's quota still ran out first.
+- **Why:**
+  - Delegation was left to Claude's judgement, and the default level (normal) kept all coding with Claude.
+  - The usage check that raised the level only works in the desktop app.
+  - Some sessions run their commands in PowerShell, where the Git Bash wrappers in `~/bin` may not be on PATH.
+  - Cloud sessions have no signed-in helpers.
+- **Fix: hooks, which Claude Code runs whatever the model decides.** `harness-install-hooks` registers `harness-hook` for `SessionStart` (level, helper status, usage split, HANDOFF.md reminder), `UserPromptSubmit` (one-line reminder) and `Stop` (automatic helper review of 50+ changed lines). The default level is now conserve.
+- **Hook details that matter** (from the official hooks reference, checked 4 Dec 2026):
+  - `"shell": "bash"` runs a hook in Git Bash on Windows, even when the session's own shell is PowerShell.
+  - A Stop hook blocks with root-level `{"decision": "block", "reason": ...}`. `stop_hook_active` is true while Claude is continuing because of a Stop hook, so the hook returns early then (no review loops).
+  - `hookSpecificOutput.additionalContext` on Stop adds a note without blocking; it's used for clean reviews, so they cost Claude no extra turn.
+  - `CLAUDE_CODE_REMOTE=true` marks cloud sessions; the hook exits there.
+  - The hook timeout is in seconds (default 600); the Stop hook gets 620 s, and each helper 270 s.
+- **Review bookkeeping:** one file per repo and branch in `~/.cache/ask-helpers/review/` holds the base commit and the lines already reviewed. A review runs when the diff from that base (committed, uncommitted and new files) has grown by 50+ lines. Committing reviewed work doesn't trigger a second review. A rebase or reset starts again from HEAD.
+- **Not verified on Windows yet:** the hooks were tested on Linux with stub helpers (all paths: issues, clean, both out, opt-out, level off, secret files, 1,500-line cap, backslash paths). `helper-smoke` now runs both hooks against the real helpers; run it on the PC before trusting them.
+
 ## Update, 12 Nov 2026: usage tracking and usage-based delegation
 - **Baseline:** one week of normal use (5–12 Nov) shows Claude producing about 2.9M output tokens. Over the same week Grok ran 19 jobs (209K output) and Gemini 11 (5K output): **helpers wrote about 7% of all output**, almost all of it reviews. That's the number `helper-stats` now tracks.
 - **Where the data comes from:**

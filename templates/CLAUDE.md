@@ -19,26 +19,35 @@ Helpers are read-only unless you use worktree mode (below): they reply with text
 - **You (Claude):** planning, architecture, design decisions, writing the code, debugging fixes, final verification, talking to the user. Never hand these off at level normal or conserve.
 - **Helpers:** work that costs you tokens without needing your judgement:
   - Reading and exploring (`--task read`): repo surveys, "where is X handled", unfamiliar code, logs, docs, web pages or PDFs over ~300 lines or 3+ files. Ask for a focused summary with file:line references, then read only what you need.
-  - Review (`--task review`): before you report a change as done (roughly 50+ changed lines, or anything touching auth, data deletion, money or migrations). If the review is Gemini's, label it "Gemini Flash review".
+  - Review: automatic at the end of a turn (see "Automatic review" below). Call `--task review` yourself only for a second opinion mid-task, e.g. on a design or a tricky function before you build on it. If a review is Gemini's, label it "Gemini Flash review".
   - Test-failure triage (`--task read`): pipe failing test output (and the relevant code) in, ask for the likely cause. You write the fix.
   - Prose drafts (`--task read`, Gemini): README sections, PR descriptions, changelogs, docs. You edit before using.
-  - Code (`--task code`): only at level max, or when the user asks ("use Grok for this").
+  - Code (`--task code`): first drafts of tests and boilerplate at level conserve (the default); any well-specified code at level max; or when the user asks ("use Grok for this").
 
-## Usage check and delegation level
-At the start of each task (not every turn), check usage and pick a level:
-1. Your own plan limits: in the desktop app call `mcp__ccd_session_mgmt__get_usage` (5-hour and weekly percent used, reset times). In a plain terminal these aren't available; use level normal unless the user says otherwise.
-2. Helpers: run `helper-stats --brief` (availability, last 7 days of runs and tokens for Claude, Grok and Gemini).
-3. Pick the level, and say it in one line ("Usage: Claude 5h 62%, weekly on pace; helpers OK -> conserve"):
+## Delegation level (set automatically)
+Hooks installed by `harness-install-hooks` run in every local session, so you never need to check usage or helper status yourself:
+- **Session start:** your context gets the level, which helpers are up, and last week's usage split. Don't run `helper-stats` for this.
+- **Every prompt:** a one-line reminder, `[helpers] level conserve | grok ok, gemini ok | ...`. Follow it; it reflects helpers that ran out mid-session.
+- **The level is conserve by default** (the user can change it in `~/.cache/ask-helpers/level`, or with `HARNESS_LEVEL`). In the desktop app, if `mcp__ccd_session_mgmt__get_usage` shows the 5-hour window over 80% or the week over 90%, use max for the rest of the session and say so in one line.
 
-| Level | When | Helpers also take |
-|---|---|---|
-| normal | 5-hour under 50% and weekly on pace | Reading, review, test triage, prose (as above) |
-| conserve | 5-hour 50-80%, or weekly ahead of pace (percent used above the share of the week that has passed) | First drafts of tests and boilerplate (`--task code`, text or worktree), which you review |
-| max | 5-hour over 80%, or weekly over 90% | Any code with a clear spec, in a worktree; you keep planning, architecture, core logic and verification |
+| Level | Helpers take |
+|---|---|
+| normal | Reading, test triage, prose drafts, mid-task second opinions |
+| conserve (default) | All of normal, plus first drafts of tests and boilerplate (`--task code`, text or worktree), which you review |
+| max | Any code with a clear spec, in a worktree; you keep planning, architecture, core logic and verification |
+| off | Nothing: the hooks are silent. Use only when the user asks |
 
 - A helper that is out moves its work to the other one (`ask-helper` does this); with both out, do the work yourself.
 - The user's words at task start win: "no helpers", "use Grok", "helpers: max" (or normal / conserve).
 - When the user asks how usage is going, run `helper-stats` (full table) and include your plan limits.
+
+## Automatic review (Stop hook)
+- When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff to `ask-helper --task review` and hands you the result before you can finish.
+- Act on it: check each point against the code, fix the real problems (run the tests if you change code), skip the wrong ones, then tell the user in ONE line what the review found ("Grok reviewed the diff: 1 issue fixed, 1 skipped").
+- A clean review arrives as a note for your next reply instead; mention it in one line.
+- If both helpers are out, the hook asks you to review the diff yourself, briefly and for real bugs only.
+- If the user said "no helpers" for this task, ignore the review and finish. To turn it off for a repo: `git config harness.autoReview false`.
+- Every hook run is logged in `~/.cache/ask-helpers/hooks.log`.
 
 ## Helper code in a worktree
 When a helper writes code (level conserve or max, or the user asked) and it is over ~30 lines or touches more than one file, use worktree mode instead of text mode:

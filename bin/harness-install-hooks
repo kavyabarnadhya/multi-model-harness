@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# harness-install-hooks: register harness-hook in Claude Code's user settings, so every local session
+# (desktop app, terminal, Remote Control from the phone) gets the helper level at start, a reminder on
+# each prompt, and an automatic helper review before it finishes a turn with 50+ changed lines.
+#
+# Usage: harness-install-hooks [--remove] [--dry-run]
+#   Settings file: $CLAUDE_SETTINGS, else ~/.claude/settings.json. A backup is kept next to it.
+#   Re-running is safe: earlier harness-hook entries are replaced, nothing else is touched.
+
+LIBDIR=$(dirname "$(readlink -f "$0")")
+command -v cygpath > /dev/null || cygpath() { printf '%s\n' "${@: -1}"; }
+settings="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+mode=install dry=""
+for a in "$@"; do
+  case "$a" in
+    --remove)  mode=remove ;;
+    --dry-run) dry=1 ;;
+    *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  esac
+done
+
+[ -x "$LIBDIR/harness-hook" ] || { echo "harness-hook not found next to this script ($LIBDIR)" >&2; exit 1; }
+# Hooks run in Git Bash ("shell": "bash"), so the command uses a bash path; $HOME keeps it short and
+# keeps the user's folder name out of the settings file.
+hook="$LIBDIR/harness-hook"
+case "$hook" in "$HOME"/*) hook="\$HOME/${hook#"$HOME"/}" ;; esac
+
+mkdir -p "$(dirname "$settings")"
+if [ -z "$dry" ] && [ -f "$settings" ]; then
+  backup="$settings.bak-$(date +%Y%m%d-%H%M%S)"
+  cp "$settings" "$backup" || exit 1
+fi
+
+SETTINGS="$(cygpath -w "$settings")" HOOK="$hook" MODE=$mode DRY=$dry node -e '
+const fs = require("fs");
+const file = process.env.SETTINGS, hook = process.env.HOOK;
+let s = {};
+if (fs.existsSync(file)) {
+  try { s = JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (e) { console.error(`Not valid JSON, nothing changed: ${file}\n${e.message}`); process.exit(1); }
+}
+const cmd = (event) => `"${hook}" ${event}`;
+const ours = {
+  SessionStart: { matcher: "startup|resume|clear|compact",
+    hooks: [{ type: "command", shell: "bash", command: cmd("session-start"), timeout: 30 }] },
+  UserPromptSubmit: { hooks: [{ type: "command", shell: "bash", command: cmd("prompt"), timeout: 10 }] },
+  Stop: { hooks: [{ type: "command", shell: "bash", command: cmd("stop"), timeout: 620,
+    statusMessage: "Helper review of the changes" }] },
+};
+s.hooks = s.hooks || {};
+let removed = 0;
+for (const event of Object.keys(s.hooks)) {
+  if (!Array.isArray(s.hooks[event])) continue;
+  s.hooks[event] = s.hooks[event].map((g) => {
+    const kept = (g.hooks || []).filter((h) => !String(h.command || "").includes("harness-hook"));
+    removed += (g.hooks || []).length - kept.length;
+    return { ...g, hooks: kept };
+  }).filter((g) => g.hooks.length > 0);
+  if (s.hooks[event].length === 0) delete s.hooks[event];
+}
+if (process.env.MODE === "install") {
+  for (const [event, group] of Object.entries(ours)) (s.hooks[event] = s.hooks[event] || []).push(group);
+}
+if (Object.keys(s.hooks).length === 0) delete s.hooks;
+const out = JSON.stringify(s, null, 2) + "\n";
+if (process.env.DRY) { process.stdout.write(out); process.exit(0); }
+fs.writeFileSync(file, out);
+console.log(`${process.env.MODE === "install" ? "Installed" : "Removed"} harness hooks in ${file}` +
+  (removed && process.env.MODE === "install" ? ` (replaced ${removed} earlier entr${removed === 1 ? "y" : "ies"})` : ""));
+' || { [ -n "${backup:-}" ] && rm -f "$backup"; exit 1; }
+
+[ -n "${backup:-}" ] && echo "Backup: $backup"
+[ -z "$dry" ] && [ $mode = install ] && echo "New sessions pick the hooks up. Check one with /hooks, or see $HOME/.cache/ask-helpers/hooks.log."
+exit 0
