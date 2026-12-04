@@ -70,7 +70,8 @@ classify_failure() { # <text> -> quota|rate-limit|auth|model-unavailable|""
     *"status 429"*|*" 429"*|*"rate limit"*|*"rate-limit"*|*ratelimit*|*"too many requests"*)
       echo rate-limit ;;
     *"authentication required"*|*"not authenticated"*|*unauthorized*|*"status 401"*|*"status 403"*|\
-    *"please log in"*|*"please sign in"*|*"login required"*|*"token expired"*|*"token has expired"*|*"grok login"*)
+    *"please log in"*|*"please sign in"*|*"login required"*|*"token expired"*|*"token has expired"*|*"grok login"*|\
+    *"not eligible"*|*"eligibility check failed"*|*"verify your account"*)
       echo auth ;;
     *"not recognized as a known model"*|*"unknown model"*|*"invalid model"*)
       echo model-unavailable ;;

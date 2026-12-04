@@ -72,7 +72,7 @@ helper_status() {
       "$STATE_DIR/state" 2> /dev/null | tail -1)
     if [ -z "$line" ]; then out+=("$h ok"); continue; fi
     read -r until reason <<< "$line"
-    if [ "$reason" = auth ]; then out+=("$h signed out (the user signs in, then ask-$h --reset)")
+    if [ "$reason" = auth ]; then out+=("$h needs the user to sign in or verify the account (then ask-$h --reset)")
     else out+=("$h $reason until $(date -d "@$until" +%H:%M 2> /dev/null || echo later)"); fi
   done
   local IFS=,; echo "${out[*]}" | sed 's/,/, /g'
