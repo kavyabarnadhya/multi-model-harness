@@ -9,7 +9,8 @@ AGY="${AGY_BIN:-$(command -v agy || echo "$HOME/.gemini/bin/agy.exe")}"
 
 usage() {
   usage_common
-  echo "Models: review/code gemini-3.8-flash-high, read gemini-3.8-flash-medium (agy models lists more)"
+  echo "Models: gemini-4-hydrogen-<effort>; effort read=low, review/code=high (--effort or --model override;"
+  echo "agy models lists more). If agy rejects the default, a matching model from agy models is tried once."
 }
 
 parse_args "$@"
@@ -18,10 +19,14 @@ check_remembered
 sanitize_env
 [ -x "$AGY" ] || die_error "agy not found at $AGY"
 
-# Effort is part of agy's model id. On a 350-line review Flash-low took 20 s, medium 7 min (63K thinking
-# tokens) and high over 5 min with no answer (tested 5 Nov 2026), so low is the default.
-[ -n "$EFFORT" ] && MODEL=${MODEL:-gemini-3.8-flash-$EFFORT}
-MODEL=${MODEL:-gemini-3.8-flash-low}
+# Effort is part of agy's model id. On a 354-line review (5 Dec 2026) Hydrogen low took 21 s and found
+# none of the real bugs, medium 55 s / 2, high 74 s / 3 (see docs/FINDINGS.md): high for review and
+# code, low for read. GEMINI_FAMILY changes the family (agy models lists them).
+MODEL_GIVEN=$MODEL
+if [ -z "$EFFORT" ]; then
+  case "$TASK" in read) EFFORT=low ;; *) EFFORT=high ;; esac
+fi
+MODEL=${MODEL:-${GEMINI_FAMILY:-gemini-4-hydrogen}-$EFFORT}
 
 new_run_dir
 # agy streams no thinking events, so silence is normal for it; only the overall timeout applies.
@@ -108,6 +113,28 @@ agy_turn() {
 
 agy_turn "$PROMPT" "$settings"
 
+# The account's model list changes (Flash 3.8 vanished on 5 Dec 2026). If agy rejects the default model
+# and the caller didn't name one, pick the closest model agy offers now (same effort if there is one,
+# else the first listed) and try once more.
+MODEL_NOTE=""
+if [ -z "$MODEL_GIVEN" ] && [ "$status" != SUCCESS ]    && [ "$(classify_failure "$err $(cat "$work/err" 2> /dev/null)")" = model-unavailable ]; then
+  offered=$(timeout 60 "$AGY" models 2> /dev/null | tr -d '' | awk -F'	' 'NF > 1 && $1 != "" {print $1}')
+  pick=$(printf '%s
+' "$offered" | grep -E -- "-$EFFORT\$" | head -1)
+  [ -z "$pick" ] && pick=$(printf '%s
+' "$offered" | head -1)
+  if [ -n "$pick" ] && [ "$pick" != "$MODEL" ]; then
+    run_note "fallback: agy rejected $MODEL; retrying with $pick (from agy models)"
+    mv -f "$work/out" "$work/out.0"; mv -f "$work/err" "$work/err.0"
+    MODEL_NOTE=" (default $MODEL not offered; picked from agy models)"
+    MODEL=$pick
+    for i in "${!base_args[@]}"; do
+      [ "${base_args[$i]}" = --model ] && base_args[$((i + 1))]=$MODEL
+    done
+    agy_turn "$PROMPT" "$settings"
+  fi
+fi
+
 # A denied tool ended the turn with nothing said: continue the same conversation once, now with every
 # shell command denied by rule so the turn cannot end that way again.
 if [ "$status" = SUCCESS ] && [ -n "$denied" ] && [ -n "$conv" ] && [ -z "$(tr -d '[:space:]' < "$work/resp")" ]; then
@@ -123,7 +150,7 @@ if grep -qiE 'click \*\*proceed\*\*|/brain/[^)]*plan\.md' "$work/resp" 2> /dev/n
   die_error "agy returned a plan instead of an answer; rephrase the request as a question"
 fi
 if [ "$status" = SUCCESS ] && [ -n "$(tr -d '[:space:]' < "$work/resp")" ]; then
-  echo "[gemini: agy $MODEL]"
+  echo "[gemini: agy $MODEL]$MODEL_NOTE"
   cat "$work/resp"; echo
   [ -n "$WORKTREE" ] && { echo; wt_finish; }
   exit 0

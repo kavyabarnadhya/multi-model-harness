@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ask-helper: route a task to the right helper and fall back to the other one when it is unavailable.
 # Usage: ask-helper --task review|read|code [--prefer grok|gemini] [any ask-grok/ask-gemini options] PROMPT...
-# Default order: read -> gemini, grok; review and code -> grok, gemini.
+# Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found, 5 Dec 2026).
 # Prints "ROUTE: ..." lines saying who was tried, then the answering helper's output.
 # Exit: 0 answered; 3 both unavailable (HELPER_UNAVAILABLE: all (...)); 4 a helper error on the last try.
 
@@ -14,10 +14,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$task" in
-  read) order=(gemini grok) ;;
-  *)    order=(grok gemini) ;;
-esac
+order=(gemini grok)
 [ "$prefer" = gemini ] && order=(gemini grok)
 [ "$prefer" = grok ] && order=(grok gemini)
 

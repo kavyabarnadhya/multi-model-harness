@@ -1,5 +1,24 @@
 # Findings (November 2026)
 
+## Update, 5 Dec 2026: Gemini 4 Hydrogen replaces Flash; Gemini leads every task
+- **Flash is gone.** After the account was verified, agy rejected `gemini-3.8-flash-low` (`model ... is not recognized as a known model`). `agy models` now lists only `gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh`.
+- **Grok's own default moved to `grok-4.7`** (`grok models`: grok-4.7, grok-4.7-build-fast, grok-4.6, grok-4.5). On the review below **grok-4.7 timed out at 600 s** without an answer, so `ask-grok` stays pinned to `grok-4.5`. If it followed grok's default, every automatic review (Stop hook limit 620 s) would time out.
+- **Measurement:** one real 354-line diff (a map-rendering commit from another project; no secrets), piped with no repo context, prompt "Review this diff. Real bugs only, max 5 bullets." Each finding was checked against the code. Known real bugs: 3 found and fixed in a later commit (rows past the poles, rings under 3 points, glow carried over between frames), plus 2 that Gemini high found (a partial download left as a corrupt zip, highlighted countries without a border before the highlight fades in).
+
+  | Model | Seconds | Tokens in / out (thinking) | Flagged | Real |
+  |---|---|---|---|---|
+  | gemini-4-hydrogen-low | 21 | 16.8K / 1.9K (1.8K) | 1 | 0 |
+  | gemini-4-hydrogen-medium | 55 | 16.8K / 7.8K (7.5K) | 3 | 2 |
+  | gemini-4-hydrogen-high | 74 | 16.8K / 15.2K (14.7K) | 4 | 3 |
+  | grok-4.5 | 158 | 36.6K / 10.7K (10.4K) | 3 | 1 |
+  | grok-4.7 | 601 (timeout) | 14.8K / 6.3K (6.3K) | 0 | 0 |
+
+  - The common false positive (every model that answered flagged it): "TIFF file handle left open before `unlink`". Pillow does keep TIFF handles open after loading, but the code had already run on Windows without error. grok-4.5 also flagged a wrap-around at 180° longitude that is correct.
+  - No model found the rings or glow bugs from the diff alone; the run that did (grok-4.5, 30 Nov) had repo context.
+  - One diff only: indicative, not a benchmark.
+- **New defaults:** `ask-gemini` uses `gemini-4-hydrogen-<effort>` with effort read=low, review=high, code=high (`--effort`, `--model` or `GEMINI_FAMILY` override). `ask-helper` tries Gemini first for every task, Grok as backup. Reviews by Gemini are labelled "Gemini Hydrogen review".
+- **Model fallback:** if agy rejects the default model and no `--model` was given, `ask-gemini` reads `agy models`, picks the same effort (else the first listed), retries once, and adds "(default X not offered; picked from agy models)" to its first line. An explicit `--model` that agy rejects still fails with exit 3.
+
 ## Update, 4 Dec 2026: rules alone didn't make Claude delegate, so hooks do it
 - **What we saw:** three weeks after the CLAUDE.md rules went live, a sample of recent sessions on the PC (the last 100 replies in each of 4 project sessions) had **no helper calls at all**. The only helper calls were in the session that worked on this repo. Claude's quota still ran out first.
 - **Why:**

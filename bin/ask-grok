@@ -9,7 +9,7 @@ PATH="$HOME/.grok/bin:$PATH"
 
 usage() {
   usage_common
-  echo "Models: review/code grok-4.7, read grok-4.7-build-fast (grok models lists more)"
+  echo "Model: grok-4.5 for every task (grok models lists more; grok-4.7 timed out on a review, see docs/FINDINGS.md)"
 }
 
 # Grok streams its reasoning slowly (a 350-line review with repo context takes 3-6 min), so it gets longer limits.
@@ -22,7 +22,8 @@ sanitize_env
 command -v grok > /dev/null || die_error "grok not found in ~/.grok/bin or PATH"
 
 # grok-4.5 answered a 350-line review in 3 min; grok-4.6, grok-4.7 and grok-4.7-build-fast were still
-# thinking after 5-10 min (tested 5 Nov 2026), so 4.5 is the default for every task.
+# thinking after 5-10 min (tested 5 Nov 2026), so 4.5 is the default for every task. Rechecked 5 Dec 2026:
+# grok-4.5 took 158 s on a 354-line review, grok-4.7 (grok's own default now) timed out at 600 s.
 MODEL=${MODEL:-grok-4.5}
 
 new_run_dir

@@ -21,8 +21,8 @@ you ──► Claude Code ──┬─► ask-grok   ──► grok -p ...  (X /
 | Job | Default | Backup | Both unavailable |
 |---|---|---|---|
 | Reading and exploring: repo surveys, logs, docs, test-failure triage, prose drafts | Gemini | Grok | Claude does it |
-| Code review / second opinion | Grok | Gemini Flash (labelled as such) | Claude reviews itself |
-| Writing code (only when Claude's usage is high, or on request) | Grok | Gemini | Claude writes it |
+| Code review / second opinion | Gemini Hydrogen (labelled as such) | Grok | Claude reviews itself |
+| Writing code (only when Claude's usage is high, or on request) | Gemini | Grok | Claude writes it |
 
 **It runs on its own.** `harness-install-hooks` adds three Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
 - **Session start:** Claude gets the delegation level, which helpers are up and last week's usage split, and is told to read `HANDOFF.md` if the repo has one.
@@ -102,7 +102,7 @@ harness-hook session-start|prompt|stop       (called by Claude Code, hook JSON o
 - Piped input is appended to the prompt.
 - Prompts over 24 KB go through a file, because Windows caps command lines near 32 K characters.
 - The first output line names the helper and model, e.g. `[grok: grok-4.5]`.
-- Default models: `grok-4.5` and `gemini-3.8-flash-low`. They were the only ones fast enough on real-sized input in testing (see [findings](docs/FINDINGS.md)). Override with `--model`.
+- Default models: `grok-4.5` for every task, and `gemini-4-hydrogen-low` for read, `gemini-4-hydrogen-high` for review and code (see [findings](docs/FINDINGS.md#update-5-dec-2026-gemini-4-hydrogen-replaces-flash-gemini-leads-every-task)). Override with `--model` or `--effort`. If agy rejects the default Gemini model and no `--model` was given, `ask-gemini` retries once with the closest model `agy models` offers and says so on its first line.
 - Every run keeps a log in `~/.cache/ask-helpers/runs/`, and a failure prints `LOG: <folder>`. A Grok run that streams nothing for 180 s is stopped as stuck. Run `agy models` and `grok models` to see what your plan offers.
 
 Worktree flow, as Claude follows it from CLAUDE.md:
@@ -126,7 +126,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 5 December 2026.** Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Gemini smoke steps failed that day on an Antigravity account eligibility check, not on the scripts.
+**Last verified: 5 December 2026.** Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
