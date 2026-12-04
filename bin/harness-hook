@@ -24,6 +24,7 @@ HOOK_LOG="$STATE_DIR/hooks.log"
 MIN_LINES=${HARNESS_REVIEW_MIN_LINES:-50}
 REVIEW_TIMEOUT=${HARNESS_REVIEW_TIMEOUT:-270}   # per helper; settings.json gives the hook 620 s in all
 MAX_DIFF_LINES=1500
+MAX_REVIEW_LINES=${HARNESS_REVIEW_MAX_LINES:-4000}   # diff plus full changed files sent to the helper
 MAX_REPLY_CHARS=8000
 STATS_MAX_AGE=$((3 * 3600))
 
@@ -50,15 +51,20 @@ level() {
   case "$l" in normal|conserve|max|off) echo "$l" ;; *) echo conserve ;; esac
 }
 
-# Reads the hook's JSON from stdin into CWD, STOP_ACTIVE. Node parses it (no jq on Git Bash).
+# Reads the hook's JSON from stdin into CWD, STOP_ACTIVE and ASKING (true when the last non-empty line
+# of Stop's last_assistant_message ends with "?": Claude is asking the user something).
+# Node parses it (no jq on Git Bash).
 read_input() {
   local fields
   fields=$(node -e '
     let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
       let o = {}; try { o = JSON.parse(s); } catch {}
-      process.stdout.write([o.cwd || "", o.stop_hook_active ? "true" : "false"].join("\x1f"));
+      const last = String(o.last_assistant_message || "").split(/\r?\n/)
+        .map((l) => l.trim()).filter(Boolean).pop() || "";
+      process.stdout.write([o.cwd || "", o.stop_hook_active ? "true" : "false",
+        last.endsWith("?") ? "true" : "false"].join("\x1f"));
     });' 2> /dev/null)
-  IFS=$'\x1f' read -r CWD STOP_ACTIVE <<< "$fields"
+  IFS=$'\x1f' read -r CWD STOP_ACTIVE ASKING <<< "$fields"
   CWD=${CWD//\\//}   # Windows sends backslashes
   [ -n "$CWD" ] || CWD=$PWD
 }
@@ -131,16 +137,41 @@ changed_lines() { # added + deleted lines since BASE (committed and not), plus n
   echo "$n"
 }
 
+# The review input: the diff first (untracked new files in full), then the full current text of each
+# tracked file the diff modifies, as context, until about MAX_REVIEW_LINES in all. Deleted files,
+# excluded paths and files that aren't small text are left out; files that don't fit are named.
 make_diff() {
-  local f
-  {
+  local f diff all total n cut=()
+  diff=$({
     git diff --no-color --no-ext-diff "$BASE" -- "${PATHSPEC[@]}" 2> /dev/null
     while IFS= read -r -d '' f; do
       small_text "$f" || continue
       printf 'diff --git a/%s b/%s\nnew file (untracked)\n--- /dev/null\n+++ b/%s\n' "$f" "$f" "$f"
       sed 's/^/+/' "$f"
     done < <(untracked_files)
-  } | head -n "$MAX_DIFF_LINES"
+  })
+  all=$(printf '%s\n' "$diff" | wc -l)
+  printf '%s\n' "$diff" | head -n "$MAX_DIFF_LINES"
+  total=$(( all < MAX_DIFF_LINES ? all : MAX_DIFF_LINES ))
+  if [ "$all" -gt "$MAX_DIFF_LINES" ]; then
+    echo "=== Diff cut at $MAX_DIFF_LINES of $all lines ==="
+    total=$((total + 1))
+  fi
+  while IFS= read -r -d '' f; do
+    small_text "$f" || continue
+    n=$(wc -l < "$f")
+    if [ $((total + n + 2)) -le "$MAX_REVIEW_LINES" ]; then
+      printf '\n=== Full file (context): %s ===\n' "$f"
+      cat "$f"; echo
+      total=$((total + n + 2))
+    else
+      cut+=("$f")
+    fi
+  done < <(git diff --name-only -z --diff-filter=d "$BASE" -- "${PATHSPEC[@]}" 2> /dev/null)
+  if [ ${#cut[@]} -gt 0 ]; then
+    printf '\n=== Full files left out (over the %s-line cap): %s ===\n' "$MAX_REVIEW_LINES" "${cut[*]}"
+  fi
+  return 0
 }
 
 # Tell Claude to keep going with REASON as its instructions (Stop hook "block").
@@ -188,6 +219,12 @@ stop() {
   command -v ask-helper > /dev/null || exit 0
   in_repo || exit 0
   [ "$(git config --bool harness.autoReview 2> /dev/null)" = false ] && exit 0
+  # Claude is asking the user something: no review now and no change to the review record, so the
+  # review runs at the next real finish.
+  if [ "$ASKING" = true ]; then
+    log "repo=$(basename "$TOP") result=skipped-question"
+    exit 0
+  fi
   review_load
   lines=$(changed_lines)
   [ $(( lines - REVIEWED )) -ge "$MIN_LINES" ] || exit 0
@@ -197,7 +234,7 @@ stop() {
   REVIEWED=$lines
   review_save
   out=$(make_diff | ask-helper --task review --timeout "$REVIEW_TIMEOUT" \
-    "Review this diff: recent work by an AI coding agent in the repo \"$name\" (lines starting with + are new, - removed). Report real problems only: bugs, wrong logic, broken edge cases, security issues (secrets, injection, unsafe deletes), missing error handling that will bite. At most 8 bullets, each with file:line and a one-line fix. Nothing about style or naming. If there is nothing important, reply exactly: No significant issues." \
+    "Review this diff: recent work by an AI coding agent in the repo \"$name\" (lines starting with + are new, - removed). After the diff come the full current files it changes, under \"=== Full file (context): path ===\" headers: they are context only. Report only bugs in, or caused by, the changed lines. Report real problems only: bugs, wrong logic, broken edge cases, security issues (secrets, injection, unsafe deletes), missing error handling that will bite. At most 8 bullets, each with file:line and a one-line fix. Nothing about style or naming. If there is nothing important, reply exactly: No significant issues." \
     2> /dev/null)
   rc=$?
   first=$(printf '%s\n' "$out" | grep -m1 -E '^\[(grok|gemini)' | tr -d '[]')

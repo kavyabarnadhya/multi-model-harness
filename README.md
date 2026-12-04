@@ -27,7 +27,7 @@ you ──► Claude Code ──┬─► ask-grok   ──► grok -p ...  (X /
 **It runs on its own.** `harness-install-hooks` adds three Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
 - **Session start:** Claude gets the delegation level, which helpers are up and last week's usage split, and is told to read `HANDOFF.md` if the repo has one.
 - **Every prompt:** a one-line reminder (`[helpers] level conserve | grok ok, gemini quota until 18:20`).
-- **Before Claude finishes a turn:** if the repo has 50+ changed lines since the last review, the Stop hook sends the diff to a helper and hands Claude the result to act on. Lockfiles, `.env` and secret-looking files are never sent. If both helpers are out, Claude reviews it itself.
+- **Before Claude finishes a turn:** if the repo has 50+ changed lines since the last review, the Stop hook sends the diff, plus the full changed files as context (about 4,000 lines at most), to a helper and hands Claude the result to act on. A reply that ends with a question to the user is not held up: the review waits for the next real finish. Lockfiles, `.env` and secret-looking files are never sent. If both helpers are out, Claude reviews it itself.
 
 The level is **conserve** by default:
 - **normal:** helpers read, triage and draft.

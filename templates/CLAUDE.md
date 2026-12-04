@@ -42,8 +42,9 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 - When the user asks how usage is going, run `helper-stats` (full table) and include your plan limits.
 
 ## Automatic review (Stop hook)
-- When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff to `ask-helper --task review` and hands you the result before you can finish.
-- Act on it: check each point against the code, fix the real problems (run the tests if you change code), skip the wrong ones, then tell the user in ONE line what the review found ("Grok reviewed the diff: 1 issue fixed, 1 skipped").
+- When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff, plus the full current text of each changed file as context (about 4,000 lines at most), to `ask-helper --task review` and hands you the result before you can finish. The reviewer is told to report only bugs in, or caused by, the changed lines.
+- If your reply ends with a question to the user (last line ends with "?"), the review waits for your next real finish, so the user gets your question without delay.
+- Act on it: check each point against the code, fix the real problems (run the tests if you change code), skip the wrong ones, then tell the user in ONE line what the review found ("Gemini Hydrogen reviewed the diff: 1 issue fixed, 1 skipped").
 - A clean review arrives as a note for your next reply instead; mention it in one line.
 - If both helpers are out, the hook asks you to review the diff yourself, briefly and for real bugs only.
 - If the user said "no helpers" for this task, ignore the review and finish. To turn it off for a repo: `git config harness.autoReview false`.
