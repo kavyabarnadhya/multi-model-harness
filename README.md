@@ -126,7 +126,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 5 December 2026.** Tested on Windows 11 with Git Bash (Git in `C:Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Gemini smoke steps failed that day on an Antigravity account eligibility check, not on the scripts.
+**Last verified: 5 December 2026.** Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Gemini smoke steps failed that day on an Antigravity account eligibility check, not on the scripts.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
