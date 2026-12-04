@@ -13,6 +13,7 @@
   - A Stop hook blocks with root-level `{"decision": "block", "reason": ...}`. `stop_hook_active` is true while Claude is continuing because of a Stop hook, so the hook returns early then (no review loops).
   - `hookSpecificOutput.additionalContext` on Stop adds a note without blocking; it's used for clean reviews, so they cost Claude no extra turn.
   - `CLAUDE_CODE_REMOTE=true` marks cloud sessions; the hook exits there.
+  - **Git outside the usual folder breaks every `"shell": "bash"` hook** with `Hook requires bash but Git Bash was not found` (seen with Git in `C:\Git`), even though the Bash tool works. Setting `env.CLAUDE_CODE_GIT_BASH_PATH` in `settings.json` to Git's `bin\bash.exe` fixes it; `harness-install-hooks` now does that on Windows when it isn't set.
   - The hook timeout is in seconds (default 600); the Stop hook gets 620 s, and each helper 270 s.
 - **Review bookkeeping:** one file per repo and branch in `~/.cache/ask-helpers/review/` holds the base commit and the lines already reviewed. A review runs when the diff from that base (committed, uncommitted and new files) has grown by 50+ lines. Committing reviewed work doesn't trigger a second review. A rebase or reset starts again from HEAD.
 - **Not verified on Windows yet:** the hooks were tested on Linux with stub helpers (all paths: issues, clean, both out, opt-out, level off, secret files, 1,500-line cap, backslash paths). `helper-smoke` now runs both hooks against the real helpers; run it on the PC before trusting them.

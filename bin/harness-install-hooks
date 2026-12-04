@@ -25,13 +25,22 @@ done
 hook="$LIBDIR/harness-hook"
 case "$hook" in "$HOME"/*) hook="\$HOME/${hook#"$HOME"/}" ;; esac
 
+# Windows: Claude Code looks for Git Bash in the usual install folders only. With Git elsewhere
+# (e.g. C:\Git), every "shell": "bash" hook fails with "Git Bash was not found" unless
+# CLAUDE_CODE_GIT_BASH_PATH names it, so record this bash in the settings' env.
+gitbash=""
+if command -v cygpath > /dev/null 2>&1 && [ -z "${CLAUDE_CODE_GIT_BASH_PATH:-}" ]; then
+  root=$(cygpath -w / 2> /dev/null)
+  [ -f "$(cygpath -u "$root")/bin/bash.exe" ] && gitbash="${root%\\}\\bin\\bash.exe"
+fi
+
 mkdir -p "$(dirname "$settings")"
 if [ -z "$dry" ] && [ -f "$settings" ]; then
   backup="$settings.bak-$(date +%Y%m%d-%H%M%S)"
   cp "$settings" "$backup" || exit 1
 fi
 
-SETTINGS="$(cygpath -w "$settings")" HOOK="$hook" MODE=$mode DRY=$dry node -e '
+SETTINGS="$(cygpath -w "$settings")" HOOK="$hook" MODE=$mode DRY=$dry GITBASH="$gitbash" node -e '
 const fs = require("fs");
 const file = process.env.SETTINGS, hook = process.env.HOOK;
 let s = {};
@@ -62,11 +71,17 @@ if (process.env.MODE === "install") {
   for (const [event, group] of Object.entries(ours)) (s.hooks[event] = s.hooks[event] || []).push(group);
 }
 if (Object.keys(s.hooks).length === 0) delete s.hooks;
+// Keep an existing value: the user may have pointed it somewhere on purpose.
+let bashNote = "";
+if (process.env.MODE === "install" && process.env.GITBASH && !(s.env && s.env.CLAUDE_CODE_GIT_BASH_PATH)) {
+  s.env = { ...(s.env || {}), CLAUDE_CODE_GIT_BASH_PATH: process.env.GITBASH };
+  bashNote = `\nSet env.CLAUDE_CODE_GIT_BASH_PATH to ${process.env.GITBASH} so the hooks find Git Bash.`;
+}
 const out = JSON.stringify(s, null, 2) + "\n";
 if (process.env.DRY) { process.stdout.write(out); process.exit(0); }
 fs.writeFileSync(file, out);
 console.log(`${process.env.MODE === "install" ? "Installed" : "Removed"} harness hooks in ${file}` +
-  (removed && process.env.MODE === "install" ? ` (replaced ${removed} earlier entr${removed === 1 ? "y" : "ies"})` : ""));
+  (removed && process.env.MODE === "install" ? ` (replaced ${removed} earlier entr${removed === 1 ? "y" : "ies"})` : "") + bashNote);
 ' || { [ -n "${backup:-}" ] && rm -f "$backup"; exit 1; }
 
 [ -n "${backup:-}" ] && echo "Backup: $backup"
