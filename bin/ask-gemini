@@ -117,12 +117,12 @@ agy_turn "$PROMPT" "$settings"
 # and the caller didn't name one, pick the closest model agy offers now (same effort if there is one,
 # else the first listed) and try once more.
 MODEL_NOTE=""
-if [ -z "$MODEL_GIVEN" ] && [ "$status" != SUCCESS ]    && [ "$(classify_failure "$err $(cat "$work/err" 2> /dev/null)")" = model-unavailable ]; then
-  offered=$(timeout 60 "$AGY" models 2> /dev/null | tr -d '' | awk -F'	' 'NF > 1 && $1 != "" {print $1}')
-  pick=$(printf '%s
-' "$offered" | grep -E -- "-$EFFORT\$" | head -1)
-  [ -z "$pick" ] && pick=$(printf '%s
-' "$offered" | head -1)
+fail_class=$(classify_failure "$err $(cat "$work/err" 2> /dev/null)")
+if [ -z "$MODEL_GIVEN" ] && [ "$status" != SUCCESS ] && [ "$fail_class" = model-unavailable ]; then
+  # agy models prints "id<TAB>name" rows after a "Fetching..." line; keep the ids.
+  offered=$(timeout 60 "$AGY" models 2> /dev/null | tr -d $'\r' | awk -F $'\t' 'NF > 1 && $1 != "" {print $1}')
+  pick=$(grep -m1 -E -- "-${EFFORT}\$" <<< "$offered")
+  [ -z "$pick" ] && pick=$(head -n1 <<< "$offered")
   if [ -n "$pick" ] && [ "$pick" != "$MODEL" ]; then
     run_note "fallback: agy rejected $MODEL; retrying with $pick (from agy models)"
     mv -f "$work/out" "$work/out.0"; mv -f "$work/err" "$work/err.0"
