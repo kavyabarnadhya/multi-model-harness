@@ -42,6 +42,22 @@ done
 if [ ${#helpers[@]} -eq 2 ]; then
   check "router review" 120 bash -c "echo 'def add(a, b): return a - b' | ask-helper --task review --timeout 110 'One sentence: is there a bug?'"
   check "usage stats" 60 helper-stats --brief --days 1
+  # The hooks, as Claude Code calls them, in a throwaway state folder (the quota memory is copied in).
+  if command -v harness-hook > /dev/null; then
+    hookstate=$(mktemp -d)
+    cp "${HELPER_STATE_DIR:-$HOME/.cache/ask-helpers}/state" "$hookstate/" 2> /dev/null
+    hookjson="{\"cwd\":\"$repo\",\"stop_hook_active\":false}"
+    check "hook session-start" 30 bash -c "echo '$hookjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook session-start | grep -q 'Helper harness is on'"
+    for i in $(seq 1 30); do printf 'def avg_%s(xs):\n    return sum(xs) / len(xs)\n' "$i"; done > "$repo/hook_check.py"
+    askjson="{\"cwd\":\"$repo\",\"stop_hook_active\":false,\"last_assistant_message\":\"Done.\nShall I also add tests?\"}"
+    # Stop when Claude ends on a question: no output, logged as skipped, review record untouched.
+    before=$(cat "$hookstate"/review/* 2> /dev/null)
+    check "hook skips a question" 30 bash -c "out=\$(echo '$askjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook stop) && [ -z \"\$out\" ] && grep -q 'result=skipped-question' '$hookstate/hooks.log' && [ \"\$(cat '$hookstate'/review/* 2> /dev/null)\" = '$before' ]"
+    check "hook auto-review" 600 bash -c "echo '$hookjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook stop | grep -q 'Automatic review'"
+    rm -rf "$hookstate" "$repo/hook_check.py"
+  else
+    echo "SKIP hooks (harness-hook not on PATH)"
+  fi
 fi
 
 cd "$HOME" && rm -rf "$repo"

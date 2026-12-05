@@ -2,14 +2,14 @@
 
 You (Claude Code) are the lead and the strongest model here: you plan, design the architecture, write the code and verify it. Two helper CLIs take support work off you, to save Claude quota and give second opinions. Use them only through these wrappers, from the Bash tool:
 
-- `ask-gemini`: Antigravity CLI (agy) on Google AI Pro. Gemini 3.8 Flash only (no Pro model available).
+- `ask-gemini`: Antigravity CLI (agy) on Google AI Pro. Gemini 4 Hydrogen (`gemini-4-hydrogen-<effort>`): low for read, high for review and code.
 - `ask-grok`: Grok Build on the X Plus plan. Its weekly pool is shared with Grok chat, Imagine and Cursor.
 
-- `ask-helper`: router. Picks the helper for the task (read: Gemini first; review/code: Grok first), falls back to the other one, and prints a `ROUTE:` line when it did. Prefer it to calling a helper directly.
+- `ask-helper`: router. Picks the helper for the task (Gemini first for every task, Grok as backup), falls back to the other one, and prints a `ROUTE:` line when it did. Prefer it to calling a helper directly.
 
 Usage: `ask-helper --task review|read|code [--prefer grok|gemini] [--cwd DIR] [--timeout SECONDS] [--model ID] "prompt"` (the same options work on `ask-grok` / `ask-gemini`).
 Pipe content in: `git diff | ask-helper --task review "Review this diff"`.
-Helpers are read-only unless you use worktree mode (below): they reply with text (including code), and you apply any changes. The first output line names the helper and model. Gemini (Flash-low) takes 15-60 s; Grok (grok-4.5) takes 10 s for tiny jobs and 2-6 min for a few hundred lines, so run helper calls in the background when you have other work to do.
+Helpers are read-only unless you use worktree mode (below): they reply with text (including code), and you apply any changes. The first output line names the helper and model. Gemini takes about 20 s at low effort and 1-2 min for a few hundred lines at high; Grok (grok-4.5) takes 10 s for tiny jobs and 2-6 min for a few hundred lines, so run helper calls in the background when you have other work to do.
 - Piped content without `--cwd` is answered from the content alone (fast). Add `--cwd <repo>` only when the helper needs repo context; it then explores the repo and takes longer.
 - Helpers can't run shell commands. Never ask them to run tests, installs or scripts; you run the tests afterwards.
 - Read-only Gemini runs have no shell at all, git included: with `--cwd` the wrapper gives Gemini the file list and it reads files only. If it needs a diff or log, pipe it in (`git diff | ask-gemini --task review ...`).
@@ -19,26 +19,36 @@ Helpers are read-only unless you use worktree mode (below): they reply with text
 - **You (Claude):** planning, architecture, design decisions, writing the code, debugging fixes, final verification, talking to the user. Never hand these off at level normal or conserve.
 - **Helpers:** work that costs you tokens without needing your judgement:
   - Reading and exploring (`--task read`): repo surveys, "where is X handled", unfamiliar code, logs, docs, web pages or PDFs over ~300 lines or 3+ files. Ask for a focused summary with file:line references, then read only what you need.
-  - Review (`--task review`): before you report a change as done (roughly 50+ changed lines, or anything touching auth, data deletion, money or migrations). If the review is Gemini's, label it "Gemini Flash review".
+  - Review: automatic at the end of a turn (see "Automatic review" below). Call `--task review` yourself only for a second opinion mid-task, e.g. on a design or a tricky function before you build on it. If a review is Gemini's, label it "Gemini Hydrogen review".
   - Test-failure triage (`--task read`): pipe failing test output (and the relevant code) in, ask for the likely cause. You write the fix.
   - Prose drafts (`--task read`, Gemini): README sections, PR descriptions, changelogs, docs. You edit before using.
-  - Code (`--task code`): only at level max, or when the user asks ("use Grok for this").
+  - Code (`--task code`): first drafts of tests and boilerplate at level conserve (the default); any well-specified code at level max; or when the user asks ("use Grok for this").
 
-## Usage check and delegation level
-At the start of each task (not every turn), check usage and pick a level:
-1. Your own plan limits: in the desktop app call `mcp__ccd_session_mgmt__get_usage` (5-hour and weekly percent used, reset times). In a plain terminal these aren't available; use level normal unless the user says otherwise.
-2. Helpers: run `helper-stats --brief` (availability, last 7 days of runs and tokens for Claude, Grok and Gemini).
-3. Pick the level, and say it in one line ("Usage: Claude 5h 62%, weekly on pace; helpers OK -> conserve"):
+## Delegation level (set automatically)
+Hooks installed by `harness-install-hooks` run in every local session, so you never need to check usage or helper status yourself:
+- **Session start:** your context gets the level, which helpers are up, and last week's usage split. Don't run `helper-stats` for this.
+- **Every prompt:** a one-line reminder, `[helpers] level conserve | grok ok, gemini ok | ...`. Follow it; it reflects helpers that ran out mid-session.
+- **The level is conserve by default** (the user can change it in `~/.cache/ask-helpers/level`, or with `HARNESS_LEVEL`). In the desktop app, if `mcp__ccd_session_mgmt__get_usage` shows the 5-hour window over 80% or the week over 90%, use max for the rest of the session and say so in one line.
 
-| Level | When | Helpers also take |
-|---|---|---|
-| normal | 5-hour under 50% and weekly on pace | Reading, review, test triage, prose (as above) |
-| conserve | 5-hour 50-80%, or weekly ahead of pace (percent used above the share of the week that has passed) | First drafts of tests and boilerplate (`--task code`, text or worktree), which you review |
-| max | 5-hour over 80%, or weekly over 90% | Any code with a clear spec, in a worktree; you keep planning, architecture, core logic and verification |
+| Level | Helpers take |
+|---|---|
+| normal | Reading, test triage, prose drafts, mid-task second opinions |
+| conserve (default) | All of normal, plus first drafts of tests and boilerplate (`--task code`, text or worktree), which you review |
+| max | Any code with a clear spec, in a worktree; you keep planning, architecture, core logic and verification |
+| off | Nothing: the hooks are silent. Use only when the user asks |
 
 - A helper that is out moves its work to the other one (`ask-helper` does this); with both out, do the work yourself.
 - The user's words at task start win: "no helpers", "use Grok", "helpers: max" (or normal / conserve).
 - When the user asks how usage is going, run `helper-stats` (full table) and include your plan limits.
+
+## Automatic review (Stop hook)
+- When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff, plus the full current text of each changed file as context (about 4,000 lines at most), to `ask-helper --task review` and hands you the result before you can finish. The reviewer is told to report only bugs in, or caused by, the changed lines.
+- If your reply ends with a question to the user (last line ends with "?"), the review waits for your next real finish, so the user gets your question without delay.
+- Act on it: check each point against the code, fix the real problems (run the tests if you change code), skip the wrong ones, then tell the user in ONE line what the review found ("Gemini Hydrogen reviewed the diff: 1 issue fixed, 1 skipped").
+- A clean review arrives as a note for your next reply instead; mention it in one line.
+- If both helpers are out, the hook asks you to review the diff yourself, briefly and for real bugs only.
+- If the user said "no helpers" for this task, ignore the review and finish. To turn it off for a repo: `git config harness.autoReview false`.
+- Every hook run is logged in `~/.cache/ask-helpers/hooks.log`.
 
 ## Helper code in a worktree
 When a helper writes code (level conserve or max, or the user asked) and it is over ~30 lines or touches more than one file, use worktree mode instead of text mode:
@@ -76,7 +86,7 @@ Each repo (and each worktree) can have a HANDOFF.md at its root: a short note on
 
 ## When a helper fails
 - Exit 3 `HELPER_UNAVAILABLE: <helper> (<reason>)` or exit 4 `HELPER_ERROR`: go to the backup, then do the job yourself.
-- Tell the user in ONE line of your reply, e.g. "Grok out of quota, Gemini Flash reviewed this instead." Never fail silently.
+- Tell the user in ONE line of your reply, e.g. "Grok out of quota, Gemini Hydrogen reviewed this instead." Never fail silently.
 - When a helper did a job, say so in one line (e.g. "Grok reviewed the diff: 1 issue fixed").
 - Don't retry a helper reported unavailable; the wrapper remembers it for 5 h. Run `ask-<helper> --reset` only after the user says they have signed in again.
 

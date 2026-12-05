@@ -1,5 +1,58 @@
 # Findings (November 2026)
 
+## Update, 5 Dec 2026: Gemini 4 Hydrogen replaces Flash; Gemini leads every task
+- **Flash is gone.** After the account was verified, agy rejected `gemini-3.8-flash-low` (`model ... is not recognized as a known model`). `agy models` now lists only `gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh`.
+- **Grok's own default moved to `grok-4.7`** (`grok models`: grok-4.7, grok-4.7-build-fast, grok-4.6, grok-4.5). On the review below **grok-4.7 timed out at 600 s** without an answer, so `ask-grok` stays pinned to `grok-4.5`. If it followed grok's default, every automatic review (Stop hook limit 620 s) would time out.
+- **Measurement:** one real 354-line diff (a map-rendering commit from another project; no secrets), piped with no repo context, prompt "Review this diff. Real bugs only, max 5 bullets." Each finding was checked against the code. Known real bugs: 3 found and fixed in a later commit (rows past the poles, rings under 3 points, glow carried over between frames), plus 2 that Gemini high found (a partial download left as a corrupt zip, highlighted countries without a border before the highlight fades in).
+
+  | Model | Seconds | Tokens in / out (thinking) | Flagged | Real |
+  |---|---|---|---|---|
+  | gemini-4-hydrogen-low | 21 | 16.8K / 1.9K (1.8K) | 1 | 0 |
+  | gemini-4-hydrogen-medium | 55 | 16.8K / 7.8K (7.5K) | 3 | 2 |
+  | gemini-4-hydrogen-high | 74 | 16.8K / 15.2K (14.7K) | 4 | 3 |
+  | grok-4.5 | 158 | 36.6K / 10.7K (10.4K) | 3 | 1 |
+  | grok-4.7 | 601 (timeout) | 14.8K / 6.3K (6.3K) | 0 | 0 |
+
+  - The common false positive (every model that answered flagged it): "TIFF file handle left open before `unlink`". Pillow does keep TIFF handles open after loading, but the code had already run on Windows without error. grok-4.5 also flagged a wrap-around at 180° longitude that is correct.
+  - No model found the rings or glow bugs from the diff alone; the run that did (grok-4.5, 30 Nov) had repo context.
+  - One diff only: indicative, not a benchmark.
+- **Second round, with the hook's new review input** (diff plus the full current text of the 5 changed files, 1,554 lines; the hook's own review prompt). Both runs went in parallel, so the times are wall clock under shared load.
+
+  | Model | Seconds | Tokens in / out (thinking) | Flagged | Real |
+  |---|---|---|---|---|
+  | gemini-4-hydrogen-high | 140 | 48.4K / 28.0K (27.0K) | 4 | 3 |
+  | grok-4.5 | 112 | 31.7K / 6.6K (6.4K) | 3 | 2 |
+
+  - Context helped Grok: it now found the missing border (1 to 2 real). Gemini found the same 3 real bugs as from the diff alone, with a sharper fix for the border; it still flagged the TIFF handle.
+  - **Neither model caught the rings-under-3-points or glow-carried-over bugs, even with the full files.** Only the 30 Nov grok-4.5 run that explored the repo itself found them. Full files are cheap context, not a substitute for a reviewer that follows calls across files.
+- **New defaults:** `ask-gemini` uses `gemini-4-hydrogen-<effort>` with effort read=low, review=high, code=high (`--effort`, `--model` or `GEMINI_FAMILY` override). `ask-helper` tries Gemini first for every task, Grok as backup. Reviews by Gemini are labelled "Gemini Hydrogen review".
+- **Model fallback:** if agy rejects the default model and no `--model` was given, `ask-gemini` reads `agy models`, picks the same effort (else the first listed), retries once, and adds "(default X not offered; picked from agy models)" to its first line. An explicit `--model` that agy rejects still fails with exit 3.
+
+## Update, 5 Dec 2026: two review practices adopted in the Stop hook
+- **Review input = diff + changed files.** A bare diff hides the code around each hunk, so the reviewer guesses at callers and state. `make_diff` now appends the full current text of each tracked file the diff modifies, under `=== Full file (context): path ===`, after the diff: same exclusions as the diff (secrets, lockfiles, `HANDOFF.md`), text files under 200 KB only, deleted files left out, about 4,000 lines in all (`HARNESS_REVIEW_MAX_LINES`). Files that don't fit are named at the end. The prompt says the files are context and asks only for bugs in, or caused by, the changed lines. Measured effect: see the second table above.
+- **No review when Claude ends on a question.** A blocking review on a turn that ends with a question to the user makes the user wait for an answer to nothing. The Stop hook input carries `last_assistant_message` (the text of Claude's final reply); when its last non-empty line ends with `?`, the hook exits without reviewing and without touching the review record, so the review runs at the next real finish. Logged as `result=skipped-question`; `helper-smoke` checks it.
+- **Source:** Claude Code hooks reference, Stop input (`stop_hook_active`, `last_assistant_message`): https://code.claude.com/docs/en/hooks#stop (read 5 Dec 2026). Both practices were the owner's request; no other outside source was used.
+- **Test trap:** in Claude Code's Bash tool on this PC, a doubled backslash inside a command (even in a quoted heredoc) reached the program as a single backslash, so hand-made hook JSON with escaped Windows paths was invalid and the hook silently did nothing. Use forward slashes (`C:/tmp/x`) in test JSON.
+
+## Update, 4 Dec 2026: rules alone didn't make Claude delegate, so hooks do it
+- **What we saw:** three weeks after the CLAUDE.md rules went live, a sample of recent sessions on the PC (the last 100 replies in each of 4 project sessions) had **no helper calls at all**. The only helper calls were in the session that worked on this repo. Claude's quota still ran out first.
+- **Why:**
+  - Delegation was left to Claude's judgement, and the default level (normal) kept all coding with Claude.
+  - The usage check that raised the level only works in the desktop app.
+  - Some sessions run their commands in PowerShell, where the Git Bash wrappers in `~/bin` may not be on PATH.
+  - Cloud sessions have no signed-in helpers.
+- **Fix: hooks, which Claude Code runs whatever the model decides.** `harness-install-hooks` registers `harness-hook` for `SessionStart` (level, helper status, usage split, HANDOFF.md reminder), `UserPromptSubmit` (one-line reminder) and `Stop` (automatic helper review of 50+ changed lines). The default level is now conserve.
+- **Hook details that matter** (from the official hooks reference, checked 4 Dec 2026):
+  - `"shell": "bash"` runs a hook in Git Bash on Windows, even when the session's own shell is PowerShell.
+  - A Stop hook blocks with root-level `{"decision": "block", "reason": ...}`. `stop_hook_active` is true while Claude is continuing because of a Stop hook, so the hook returns early then (no review loops).
+  - `hookSpecificOutput.additionalContext` on Stop adds a note without blocking; it's used for clean reviews, so they cost Claude no extra turn.
+  - `CLAUDE_CODE_REMOTE=true` marks cloud sessions; the hook exits there.
+  - **Git outside the usual folder breaks every `"shell": "bash"` hook** with `Hook requires bash but Git Bash was not found` (seen with Git in `C:\Git`), even though the Bash tool works. Setting `env.CLAUDE_CODE_GIT_BASH_PATH` in `settings.json` to Git's `bin\bash.exe` fixes it; `harness-install-hooks` now does that on Windows when it isn't set.
+  - The hook timeout is in seconds (default 600); the Stop hook gets 620 s, and each helper 270 s.
+- **agy account eligibility (5 Dec 2026):** agy stopped with `Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.` (exit 1 after about 6 s) until the Google account was verified in a browser. The wrappers treated it as a plain error (exit 4), so the hooks kept reporting "gemini ok" and the router retried Gemini every time. It now counts as an auth failure: exit 3, remembered until `ask-gemini --reset`, and shown in the hooks' status line.
+- **Review bookkeeping:** one file per repo and branch in `~/.cache/ask-helpers/review/` holds the base commit and the lines already reviewed. A review runs when the diff from that base (committed, uncommitted and new files) has grown by 50+ lines. Committing reviewed work doesn't trigger a second review. A rebase or reset starts again from HEAD.
+- **Not verified on Windows yet:** the hooks were tested on Linux with stub helpers (all paths: issues, clean, both out, opt-out, level off, secret files, 1,500-line cap, backslash paths). `helper-smoke` now runs both hooks against the real helpers; run it on the PC before trusting them.
+
 ## Update, 12 Nov 2026: usage tracking and usage-based delegation
 - **Baseline:** one week of normal use (5–12 Nov) shows Claude producing about 2.9M output tokens. Over the same week Grok ran 19 jobs (209K output) and Gemini 11 (5K output): **helpers wrote about 7% of all output**, almost all of it reviews. That's the number `helper-stats` now tracks.
 - **Where the data comes from:**
