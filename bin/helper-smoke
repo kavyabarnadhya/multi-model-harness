@@ -53,6 +53,10 @@ if [ ${#helpers[@]} -eq 2 ]; then
     # Stop when Claude ends on a question: no output, logged as skipped, review record untouched.
     before=$(cat "$hookstate"/review/* 2> /dev/null)
     check "hook skips a question" 30 bash -c "out=\$(echo '$askjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook stop) && [ -z \"\$out\" ] && grep -q 'result=skipped-question' '$hookstate/hooks.log' && [ \"\$(cat '$hookstate'/review/* 2> /dev/null)\" = '$before' ]"
+    # Per-session choice: "helpers: grok medium" is saved for this session id and shown on the reminder line.
+    sjson="{\"cwd\":\"$repo\",\"session_id\":\"smoke-1\",\"prompt\":\"helpers: grok medium\"}"
+    check "hook session choice" 30 bash -c "echo '$sjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook prompt | grep -q 'session: grok first (medium)' && [ \"\$(cat '$hookstate/sessions/smoke-1')\" = 'grok medium' ]"
+    rm -f "$hookstate/sessions/smoke-1"
     check "hook auto-review" 600 bash -c "echo '$hookjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook stop | grep -q 'Automatic review'"
     rm -rf "$hookstate" "$repo/hook_check.py"
   else

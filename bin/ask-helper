@@ -2,6 +2,9 @@
 # ask-helper: route a task to the right helper and fall back to the other one when it is unavailable.
 # Usage: ask-helper --task review|read|code [--prefer grok|gemini] [any ask-grok/ask-gemini options] PROMPT...
 # Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found, 5 Dec 2026).
+# Session choice: with $HARNESS_SESSION_ID set (harness-hook puts it in every Bash command of a Claude Code
+# session) and no --prefer, the user's "helpers: ..." choice for that session applies: grok|gemini first,
+# with its effort or model given to that helper only, or "off" (exit 3 at once).
 # Prints "ROUTE: ..." lines saying who was tried, then the answering helper's output.
 # Exit: 0 answered; 3 both unavailable (HELPER_UNAVAILABLE: all (...)); 4 a helper error on the last try.
 
@@ -13,6 +16,22 @@ while [ $# -gt 0 ]; do
     *)        args+=("$1"); shift ;;
   esac
 done
+
+pin=() pinned=""
+if [ -z "$prefer" ] && [ -n "${HARNESS_SESSION_ID:-}" ]; then
+  sfile="${HELPER_STATE_DIR:-$HOME/.cache/ask-helpers}/sessions/${HARNESS_SESSION_ID//[^A-Za-z0-9-]/}"
+  if [ -f "$sfile" ]; then
+    read -r sprefer sopt < "$sfile"
+    case "$sprefer" in
+      off) echo "HELPER_UNAVAILABLE: all (the user turned helpers off for this session)"; exit 3 ;;
+      grok|gemini) prefer=$sprefer pinned=$sprefer ;;
+    esac
+    # The session's effort or model goes to its helper only, unless the caller chose one already.
+    if [ -n "$pinned" ] && [ -n "${sopt:-}" ] && ! printf '%s\n' "${args[@]}" | grep -qxE -- '--(model|effort)'; then
+      case "$sopt" in low|medium|high|xhigh) pin=(--effort "$sopt") ;; *) pin=(--model "$sopt") ;; esac
+    fi
+  fi
+fi
 
 order=(gemini grok)
 [ "$prefer" = gemini ] && order=(gemini grok)
@@ -30,8 +49,10 @@ fi
 
 misses=() rc=3
 for h in "${order[@]}"; do
-  if [ -n "$input" ]; then out=$("ask-$h" "${args[@]}" < "$input"); rc=$?
-  else out=$("ask-$h" "${args[@]}" < /dev/null); rc=$?
+  extra=()
+  [ "$h" = "$pinned" ] && extra=("${pin[@]}")
+  if [ -n "$input" ]; then out=$("ask-$h" "${extra[@]}" "${args[@]}" < "$input"); rc=$?
+  else out=$("ask-$h" "${extra[@]}" "${args[@]}" < /dev/null); rc=$?
   fi
   if [ $rc -eq 0 ]; then
     [ ${#misses[@]} -gt 0 ] && echo "ROUTE: $(IFS=';'; echo "${misses[*]}" | sed 's/;/; /g'); $h answered"
