@@ -4,7 +4,9 @@
 #
 # Usage (hook JSON on stdin):
 #   harness-hook session-start   level, helper status and repo notes into Claude's context
-#   harness-hook prompt          one-line "[helpers] level ..." reminder on every user message
+#   harness-hook prompt          one-line "[helpers] level ..." reminder on every user message; a line
+#                                "helpers: grok|gemini [effort|model]", "helpers: auto" or "helpers: off"
+#                                in the user's message sets the helpers for this session only
 #   harness-hook stop            helper review of the work since the last review, handed to Claude
 #
 # Settings:
@@ -20,6 +22,7 @@ LIBDIR=$(dirname "$(readlink -f "$0")")
 PATH="$LIBDIR:$PATH"
 STATE_DIR="${HELPER_STATE_DIR:-$HOME/.cache/ask-helpers}"
 REVIEW_DIR="$STATE_DIR/review"
+SESSIONS_DIR="$STATE_DIR/sessions"   # one file per session: "<grok|gemini|off> [effort or model id]"
 HOOK_LOG="$STATE_DIR/hooks.log"
 MIN_LINES=${HARNESS_REVIEW_MIN_LINES:-50}
 REVIEW_TIMEOUT=${HARNESS_REVIEW_TIMEOUT:-270}   # per helper; settings.json gives the hook 620 s in all
@@ -51,8 +54,9 @@ level() {
   case "$l" in normal|conserve|max|off) echo "$l" ;; *) echo conserve ;; esac
 }
 
-# Reads the hook's JSON from stdin into CWD, STOP_ACTIVE and ASKING (true when the last non-empty line
-# of Stop's last_assistant_message ends with "?": Claude is asking the user something).
+# Reads the hook's JSON from stdin into CWD, STOP_ACTIVE, ASKING (true when the last non-empty line
+# of Stop's last_assistant_message ends with "?": Claude is asking the user something), SESSION_ID,
+# and CMD/CMD_OPT from a "helpers: ..." line in UserPromptSubmit's prompt.
 # Node parses it (no jq on Git Bash).
 read_input() {
   local fields
@@ -61,10 +65,13 @@ read_input() {
       let o = {}; try { o = JSON.parse(s); } catch {}
       const last = String(o.last_assistant_message || "").split(/\r?\n/)
         .map((l) => l.trim()).filter(Boolean).pop() || "";
+      const m = String(o.prompt || "").match(
+        /^[ \t]*helpers:[ \t]*(grok|gemini|auto|off)(?:[ \t]+([A-Za-z0-9._-]+))?[ \t]*\.?[ \t]*$/im);
       process.stdout.write([o.cwd || "", o.stop_hook_active ? "true" : "false",
-        last.endsWith("?") ? "true" : "false"].join("\x1f"));
+        last.endsWith("?") ? "true" : "false", String(o.session_id || "").replace(/[^A-Za-z0-9-]/g, ""),
+        m ? m[1].toLowerCase() : "", m && m[2] ? m[2] : ""].join("\x1f"));
     });' 2> /dev/null)
-  IFS=$'\x1f' read -r CWD STOP_ACTIVE ASKING <<< "$fields"
+  IFS=$'\x1f' read -r CWD STOP_ACTIVE ASKING SESSION_ID CMD CMD_OPT <<< "$fields"
   CWD=${CWD//\\//}   # Windows sends backslashes
   [ -n "$CWD" ] || CWD=$PWD
 }
@@ -183,6 +190,44 @@ note() {
     {hookEventName: "Stop", additionalContext: process.env.NOTE}}))'
 }
 
+# --- per-session helper choice (typed by the user as "helpers: ..."; read by ask-helper too) ---
+
+session_load() {
+  PREF="" OPT=""
+  [ -n "$SESSION_ID" ] && [ -f "$SESSIONS_DIR/$SESSION_ID" ] && read -r PREF OPT < "$SESSIONS_DIR/$SESSION_ID"
+  case "$PREF" in grok|gemini|off) ;; *) PREF="" OPT="" ;; esac
+}
+
+session_desc() {
+  case "$PREF" in
+    grok)   echo "grok first${OPT:+ ($OPT)}, gemini backup" ;;
+    gemini) echo "gemini first${OPT:+ ($OPT)}, grok backup" ;;
+    off)    echo "helpers off" ;;
+    *)      echo "auto" ;;
+  esac
+}
+
+# Applies CMD/CMD_OPT and prints the note for Claude.
+session_set() {
+  local efforts="low|medium|high"
+  [ -n "$SESSION_ID" ] || { echo "The user typed \"helpers: $CMD\", but this hook got no session id, so it can't be saved. Tell the user in one line."; return; }
+  mkdir -p "$SESSIONS_DIR"
+  case "$CMD" in
+    auto) rm -f "$SESSIONS_DIR/$SESSION_ID"
+          echo "The user set this session's helpers back to auto (gemini first, grok backup). Confirm in one line." ;;
+    off)  echo off > "$SESSIONS_DIR/$SESSION_ID"
+          echo "The user turned helpers off for this session: don't call ask-helper, ask-gemini or ask-grok, and there are no automatic reviews until they type \"helpers: auto\". Confirm in one line." ;;
+    grok|gemini)
+      [ "$CMD" = gemini ] && efforts="low|medium|high|xhigh"
+      if [ -n "$CMD_OPT" ] && ! [[ $CMD_OPT =~ ^($efforts)$ || $CMD_OPT == "$CMD"-* ]]; then
+        echo "The user typed \"helpers: $CMD $CMD_OPT\", but \"$CMD_OPT\" is neither a $CMD effort ($efforts) nor a $CMD model id ($CMD-...), so nothing changed. Tell the user in one line."
+        return
+      fi
+      echo "$CMD $CMD_OPT" > "$SESSIONS_DIR/$SESSION_ID"
+      echo "The user set this session's helpers: $CMD first${CMD_OPT:+ ($CMD_OPT)}, the other helper as backup, then you. ask-helper and the automatic review apply it by themselves: call ask-helper without --prefer, --model or --effort unless the user asks for something else for one task. Confirm in one line." ;;
+  esac
+}
+
 # --- events ---
 
 session_start() {
@@ -194,22 +239,35 @@ session_start() {
     review_load
     [ -f "$TOP/HANDOFF.md" ] && handoff="- This repo has a HANDOFF.md: read it before anything else and check it against git status/log."
   fi
-  log "level=$lvl repo=${TOP:+$(basename "$TOP")}"
+  # Later Bash commands in this session get the id, so ask-helper can read the session's choice.
+  if [ -n "$SESSION_ID" ] && [ -n "${CLAUDE_ENV_FILE:-}" ]; then
+    echo "export HARNESS_SESSION_ID=$SESSION_ID" >> "$CLAUDE_ENV_FILE"
+  fi
+  [ -d "$SESSIONS_DIR" ] && find "$SESSIONS_DIR" -type f -mtime +14 -delete 2> /dev/null
+  session_load
+  log "level=$lvl repo=${TOP:+$(basename "$TOP")}${PREF:+ session=$PREF}"
   cat << EOF
 Helper harness is on (hooks installed by harness-install-hooks; rules in ~/.claude/CLAUDE.md, "Helper models").
 - Delegation level for this session: $lvl. Follow that level's row of the table; the user's words at task start win.
 - Helpers now: $(helper_status).${stats:+ Usage, $stats.}
 - Reviews are automatic: when you end a turn with $MIN_LINES+ changed lines since the last review, a Stop hook sends the diff to a helper and gives you the result. Don't run your own end-of-turn review; act on the hook's.
+- Helpers for this session: $(session_desc). The user changes it by typing "helpers: grok", "helpers: gemini" (optionally with an effort or model id), "helpers: auto" or "helpers: off".
 EOF
   [ -n "$handoff" ] && echo "$handoff"
   return 0
 }
 
 prompt() {
-  local lvl
+  local lvl note=""
   lvl=$(level)
   [ "$lvl" = off ] && exit 0
-  echo "[helpers] level $lvl | $(helper_status) | hand off per ~/.claude/CLAUDE.md"
+  if [ -n "$CMD" ]; then
+    note=$(session_set)
+    log "session=${SESSION_ID:0:8} set=$CMD${CMD_OPT:+ $CMD_OPT}"
+  fi
+  session_load
+  [ -n "$note" ] && echo "$note"
+  echo "[helpers] level $lvl | session: $(session_desc) | $(helper_status) | hand off per ~/.claude/CLAUDE.md"
 }
 
 stop() {
@@ -225,6 +283,11 @@ stop() {
     log "repo=$(basename "$TOP") result=skipped-question"
     exit 0
   fi
+  session_load
+  if [ "$PREF" = off ]; then
+    log "repo=$(basename "$TOP") result=skipped-session-off"
+    exit 0
+  fi
   review_load
   lines=$(changed_lines)
   [ $(( lines - REVIEWED )) -ge "$MIN_LINES" ] || exit 0
@@ -233,7 +296,7 @@ stop() {
   # Remember it before the helper runs, so a timeout doesn't trigger the same review every turn.
   REVIEWED=$lines
   review_save
-  out=$(make_diff | ask-helper --task review --timeout "$REVIEW_TIMEOUT" \
+  out=$(make_diff | HARNESS_SESSION_ID=$SESSION_ID ask-helper --task review --timeout "$REVIEW_TIMEOUT" \
     "Review this diff: recent work by an AI coding agent in the repo \"$name\" (lines starting with + are new, - removed). After the diff come the full current files it changes, under \"=== Full file (context): path ===\" headers: they are context only. Report only bugs in, or caused by, the changed lines. Report real problems only: bugs, wrong logic, broken edge cases, security issues (secrets, injection, unsafe deletes), missing error handling that will bite. At most 8 bullets, each with file:line and a one-line fix. Nothing about style or naming. If there is nothing important, reply exactly: No significant issues." \
     2> /dev/null)
   rc=$?

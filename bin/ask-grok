@@ -40,6 +40,7 @@ else
 fi
 # streaming-json emits a "thought" event every few words, which lets run_watched tell slow from stuck.
 args+=(--output-format streaming-json -m "$MODEL" --cwd "$(cygpath -w "$CWD")")
+[ "$EFFORT" = xhigh ] && die_error "grok has no xhigh effort (low|medium|high)"
 [ -n "$EFFORT" ] && args+=(--reasoning-effort "$EFFORT")
 if [ ${#PROMPT} -gt "$HELPER_ARG_LIMIT" ]; then
   printf '%s' "$PROMPT" > "$work/prompt.md"

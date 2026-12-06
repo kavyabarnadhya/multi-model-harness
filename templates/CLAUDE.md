@@ -39,6 +39,7 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 
 - A helper that is out moves its work to the other one (`ask-helper` does this); with both out, do the work yourself.
 - The user's words at task start win: "no helpers", "use Grok", "helpers: max" (or normal / conserve).
+- **Per-session helper choice:** a line "helpers: grok", "helpers: gemini" (optionally with an effort such as `xhigh` or a model id), "helpers: off" or "helpers: auto" is saved by the prompt hook for this session only, and the reminder line shows it (`session: grok first (grok-4.7), gemini backup`). `ask-helper` and the automatic review apply it by themselves, so call `ask-helper` without `--prefer`, `--model` or `--effort` unless the user asks for something else for one task. With `session: helpers off`, call no helper; `ask-helper` exits 3 anyway. Confirm a change in one line.
 - When the user asks how usage is going, run `helper-stats` (full table) and include your plan limits.
 
 ## Automatic review (Stop hook)

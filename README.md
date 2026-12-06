@@ -93,7 +93,7 @@ helper-stats [--days N] [--brief] [--json]   (runs and tokens for Claude, Grok a
 ask-<helper> [--task review|read|code] [--cwd DIR] [--timeout SECONDS] [--model ID] PROMPT...
 ask-<helper> --task code --worktree NAME [--cwd REPO] PROMPT...
 ask-<helper> --list-worktrees | --discard NAME   [--cwd REPO]
-ask-<helper> --status | --reset          (add --effort low|medium|high to change thinking effort)
+ask-<helper> --status | --reset          (add --effort low|medium|high to change thinking effort; xhigh: Gemini only)
 helper-smoke                                 (end-to-end check of both helpers and the hooks, a few minutes)
 harness-install-hooks [--remove] [--dry-run] (register the hooks in ~/.claude/settings.json)
 harness-hook session-start|prompt|stop       (called by Claude Code, hook JSON on stdin)
@@ -104,6 +104,22 @@ harness-hook session-start|prompt|stop       (called by Claude Code, hook JSON o
 - The first output line names the helper and model, e.g. `[grok: grok-4.5]`.
 - Default models: `grok-4.5` for every task, and `gemini-4-hydrogen-low` for read, `gemini-4-hydrogen-high` for review and code (see [findings](docs/FINDINGS.md#update-5-dec-2026-gemini-4-hydrogen-replaces-flash-gemini-leads-every-task)). Override with `--model` or `--effort`. If agy rejects the default Gemini model and no `--model` was given, `ask-gemini` retries once with the closest model `agy models` offers and says so on its first line.
 - Every run keeps a log in `~/.cache/ask-helpers/runs/`, and a failure prints `LOG: <folder>`. A Grok run that streams nothing for 180 s is stopped as stuck. Run `agy models` and `grok models` to see what your plan offers.
+
+### Choosing the helper for one session
+Type a line on its own in any message of a local session (start or middle):
+
+| You type | Effect for the rest of this session |
+|---|---|
+| `helpers: grok` / `helpers: gemini` | That helper first, the other as backup, then Claude |
+| `helpers: gemini xhigh`, `helpers: grok medium` | Same, with that effort for the chosen helper |
+| `helpers: grok grok-4.7`, `helpers: gemini gemini-4-hydrogen-medium` | Same, with that model for the chosen helper |
+| `helpers: off` | No helper calls and no automatic reviews |
+| `helpers: auto` | Back to the default (Gemini first, Grok backup) |
+
+- The UserPromptSubmit hook saves it in `~/.cache/ask-helpers/sessions/<session id>` (removed after 14 days) and shows it on every reminder line: `[helpers] level conserve | session: grok first (grok-4.7), gemini backup | ...`.
+- The session-start hook puts `HARNESS_SESSION_ID` in the environment of the session's Bash commands, so `ask-helper` follows the choice without extra flags; the Stop hook passes it to the automatic review.
+- The effort or model goes to the chosen helper only; the backup runs with its defaults. An explicit `--prefer`, `--model` or `--effort` on a call wins.
+- Other sessions are not affected. A mention inside a sentence ("use helpers: grok") is ignored; the line must hold only the command.
 
 Worktree flow, as Claude follows it from CLAUDE.md:
 ```bash
@@ -126,7 +142,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 5 December 2026.** Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
+**Last verified: 6 December 2026** (per-session helper choice tested with stub helpers in the cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.

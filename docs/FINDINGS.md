@@ -1,5 +1,12 @@
 # Findings (November 2026)
 
+## Update, 6 Dec 2026: per-session helper choice
+- The user can pin a helper (and an effort or model) for one session by typing `helpers: grok|gemini [effort|model]`, or `helpers: off` / `helpers: auto`. Asked for so Grok or Gemini can be used for a whole session, or from the middle of one.
+- How it reaches every call: SessionStart writes `export HARNESS_SESSION_ID=<id>` to `CLAUDE_ENV_FILE`, so the Bash tool's `ask-helper` reads `~/.cache/ask-helpers/sessions/<id>`; the Stop hook sets the same variable from its input's `session_id`. No new flags for Claude to remember.
+- Fallback is kept on purpose: the pinned effort or model goes to the chosen helper only, and the other helper runs with its defaults when the chosen one is out (stub test: grok down, gemini answered with plain args).
+- `--effort xhigh` is now accepted (Gemini has `gemini-4-hydrogen-xhigh`); `ask-grok` refuses it, and the hook rejects `helpers: grok xhigh` before saving.
+- Not yet measured on the PC: whether `CLAUDE_ENV_FILE` exports reach the Bash tool when the shell is Git Bash on Windows. `helper-smoke` checks the hook side; check the Bash side once with `echo $HARNESS_SESSION_ID` in a session.
+
 ## Update, 5 Dec 2026: Gemini 4 Hydrogen replaces Flash; Gemini leads every task
 - **Flash is gone.** After the account was verified, agy rejected `gemini-3.8-flash-low` (`model ... is not recognized as a known model`). `agy models` now lists only `gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh`.
 - **Grok's own default moved to `grok-4.7`** (`grok models`: grok-4.7, grok-4.7-build-fast, grok-4.6, grok-4.5). On the review below **grok-4.7 timed out at 600 s** without an answer, so `ask-grok` stays pinned to `grok-4.5`. If it followed grok's default, every automatic review (Stop hook limit 620 s) would time out.

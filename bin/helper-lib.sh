@@ -198,7 +198,7 @@ parse_args() {
   # Defaults per helper and task: DEFAULT_TIMEOUT_CODE / DEFAULT_TIMEOUT_OTHER, set by the wrapper.
   [ -z "$TIMEOUT" ] && { [ "$TASK" = code ] && TIMEOUT=${DEFAULT_TIMEOUT_CODE:-600} || TIMEOUT=${DEFAULT_TIMEOUT_OTHER:-300}; }
   case "$TIMEOUT" in *[!0-9]*) die_error "bad --timeout '$TIMEOUT' (seconds)" ;; esac
-  case "$EFFORT" in ''|low|medium|high) ;; *) die_error "bad --effort '$EFFORT' (low|medium|high)" ;; esac
+  case "$EFFORT" in ''|low|medium|high|xhigh) ;; *) die_error "bad --effort '$EFFORT' (low|medium|high|xhigh)" ;; esac
   [ -d "$CWD" ] || die_error "no such directory: $CWD"
   CWD=$(cygpath -u "$CWD")
   case "$action" in
