@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # harness-install-hooks: register harness-hook in Claude Code's user settings, so every local session
 # (desktop app, terminal, Remote Control from the phone) gets the helper level at start, a reminder on
-# each prompt, and an automatic helper review before it finishes a turn with 50+ changed lines.
+# each prompt, an automatic helper review before it finishes a turn with 50+ changed lines, and (level
+# max) a write block that hands large new code to the helpers first.
 #
 # Usage: harness-install-hooks [--remove] [--dry-run]
 #   Settings file: $CLAUDE_SETTINGS, else ~/.claude/settings.json. A backup is kept next to it.
@@ -56,6 +57,8 @@ const ours = {
   UserPromptSubmit: { hooks: [{ type: "command", shell: "bash", command: cmd("prompt"), timeout: 10 }] },
   Stop: { hooks: [{ type: "command", shell: "bash", command: cmd("stop"), timeout: 620,
     statusMessage: "Helper review of the changes" }] },
+  PreToolUse: { matcher: "Write|Edit|MultiEdit",
+    hooks: [{ type: "command", shell: "bash", command: cmd("pre-write"), timeout: 20 }] },
 };
 s.hooks = s.hooks || {};
 let removed = 0;

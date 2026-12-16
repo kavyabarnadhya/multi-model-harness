@@ -106,8 +106,18 @@ new_run_dir() {
 run_note() { echo "$(date +%H:%M:%S) $*" >> "$work/run.txt"; }
 
 # On exit, add this run to the long-term usage ledger read by helper-stats (run folders are pruned).
+# A code run also leaves its outcome in code-last, which harness-hook's write block reads: a failed,
+# empty or text-mode run lets Claude write that code itself for a while.
 ledger_record() {
   [ -n "${work:-}" ] && [ -d "$work" ] || return 0
+  if [ "${TASK:-}" = code ]; then
+    local outcome=ok
+    if [ "$1" -ne 0 ]; then outcome=fail
+    elif [ -n "${WT_NO_CHANGES:-}" ]; then outcome=no_changes
+    elif [ -z "${WORKTREE:-}" ]; then outcome=text
+    fi
+    echo "$(date +%s) $outcome ${HARNESS_SESSION_ID//[^A-Za-z0-9-]/}" > "$HELPER_STATE_DIR/code-last" 2> /dev/null
+  fi
   # The wrappers turn MSYS path conversion off, so hand node a native state path.
   HELPER_STATE_DIR="$(cygpath -w "$HELPER_STATE_DIR")" \
     node "$(cygpath -w "$LIBDIR/helper-usage.js")" record "$(cygpath -w "$work")" \
@@ -275,6 +285,7 @@ wt_finish() { # commits the helper's edits on its branch and prints where they a
   local wt; wt=$(cygpath -m "$WT_DIR")
   git -C "$wt" add -A 2> /dev/null
   if git -C "$wt" diff --cached --quiet; then
+    WT_NO_CHANGES=1
     wt_remove
     echo "NO_CHANGES: the helper edited nothing; worktree discarded"
     return

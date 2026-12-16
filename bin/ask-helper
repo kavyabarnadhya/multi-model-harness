@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # ask-helper: route a task to the right helper and fall back to the other one when it is unavailable.
-# Usage: ask-helper --task review|read|code [--prefer grok|gemini] [any ask-grok/ask-gemini options] PROMPT...
-# Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found, 5 Dec 2026).
+# Usage: ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini]
+#                   [any ask-grok/ask-gemini options] PROMPT...
+# Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found,
+# 5 Dec 2026, and leads Grok 4.5 on the one coding benchmark both have, Terminal-Bench 4.1; see FINDINGS).
+# --size picks Gemini's effort for code by how big the job is (Grok keeps its default):
+#   small (tests, boilerplate, one function) -> medium; medium or large (a feature) -> high.
+#   Reads stay at low and reviews at high (ask-gemini's defaults). An explicit --effort or --model wins.
 # Session choice: with $HARNESS_SESSION_ID set (harness-hook puts it in every Bash command of a Claude Code
 # session) and no --prefer, the user's "helpers: ..." choice for that session applies: grok|gemini first,
 # with its effort or model given to that helper only, or "off" (exit 3 at once).
 # Prints "ROUTE: ..." lines saying who was tried, then the answering helper's output.
 # Exit: 0 answered; 3 both unavailable (HELPER_UNAVAILABLE: all (...)); 4 a helper error on the last try.
 
-task=read prefer="" args=()
+task=read prefer="" size="" args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --task)   task=$2; args+=("$1" "$2"); shift 2 ;;
     --prefer) prefer=$2; shift 2 ;;
+    --size)   size=$2; shift 2 ;;
     *)        args+=("$1"); shift ;;
   esac
 done
@@ -33,6 +39,16 @@ if [ -z "$prefer" ] && [ -n "${HARNESS_SESSION_ID:-}" ]; then
   fi
 fi
 
+case "$size" in
+  ''|small|medium|large) ;;
+  *) echo "HELPER_ERROR: router (bad --size '$size' (small|medium|large))"; exit 4 ;;
+esac
+# Gemini's effort for this code job, unless the caller or the session already chose an effort or model.
+gem_effort=()
+if [ "$task" = code ] && [ -n "$size" ] && ! printf '%s\n' "${args[@]}" | grep -qxE -- '--(model|effort)'; then
+  case "$size" in small) gem_effort=(--effort medium) ;; *) gem_effort=(--effort high) ;; esac
+fi
+
 order=(gemini grok)
 [ "$prefer" = gemini ] && order=(gemini grok)
 [ "$prefer" = grok ] && order=(grok gemini)
@@ -51,6 +67,7 @@ misses=() rc=3
 for h in "${order[@]}"; do
   extra=()
   [ "$h" = "$pinned" ] && extra=("${pin[@]}")
+  [ "$h" = gemini ] && [ ${#extra[@]} -eq 0 ] && extra=("${gem_effort[@]}")
   if [ -n "$input" ]; then out=$("ask-$h" "${extra[@]}" "${args[@]}" < "$input"); rc=$?
   else out=$("ask-$h" "${extra[@]}" "${args[@]}" < /dev/null); rc=$?
   fi
