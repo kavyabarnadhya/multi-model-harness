@@ -22,20 +22,35 @@ you ──► Claude Code ──┬─► ask-grok   ──► grok -p ...  (X /
 |---|---|---|---|
 | Reading and exploring: repo surveys, logs, docs, test-failure triage, prose drafts | Gemini | Grok | Claude does it |
 | Code review / second opinion | Gemini Hydrogen (labelled as such) | Grok | Claude reviews itself |
-| Writing code (only when Claude's usage is high, or on request) | Gemini | Grok | Claude writes it |
+| Writing code (any well-specified code at the default level max) | Gemini | Grok | Claude writes it |
 
-**It runs on its own.** `harness-install-hooks` adds three Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
+**It runs on its own.** `harness-install-hooks` adds four Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
 - **Session start:** Claude gets the delegation level, which helpers are up and last week's usage split, and is told to read `HANDOFF.md` if the repo has one.
-- **Every prompt:** a one-line reminder (`[helpers] level conserve | grok ok, gemini quota until 18:20`).
+- **Every prompt:** a one-line reminder (`[helpers] level max | grok ok, gemini quota until 18:20`).
+- **Before Claude writes code (write block):** at level max, a Write, Edit or MultiEdit that adds 40+ new lines to a code file is refused, and Claude is told to send it to `ask-helper --task code --size ... --worktree NAME` instead. See [The write block](#the-write-block).
 - **Before Claude finishes a turn:** if the repo has 50+ changed lines since the last review, the Stop hook sends the diff, plus the full changed files as context (about 4,000 lines at most), to a helper and hands Claude the result to act on. A reply that ends with a question to the user is not held up: the review waits for the next real finish. Lockfiles, `.env` and secret-looking files are never sent. If both helpers are out, Claude reviews it itself.
 
-The level is **conserve** by default:
+The level is **max** by default (it was conserve until 16 Dec 2026; see [findings](docs/FINDINGS.md#update-16-dec-2026-helpers-write-the-code-first-max-default-write-block-effort-tiers)):
 - **normal:** helpers read, triage and draft.
 - **conserve:** helpers also draft tests and boilerplate.
-- **max:** helpers write any well-specified code in worktrees; Claude keeps planning, architecture, core logic and verification.
+- **max:** helpers write any well-specified code in worktrees, and the write block is on; Claude keeps planning, architecture, the hard core logic and verification.
 - **off:** the hooks stay silent.
 
-Change it with `echo max > ~/.cache/ask-helpers/level` (or `HARNESS_LEVEL`), per task in your prompt ("helpers: max", "no helpers"), or per repo with `git config harness.autoReview false`. Cloud sessions (Claude Code on the web without your computer) have no signed-in helpers, so the hooks do nothing there; use Remote Control to run phone and web sessions on your computer.
+Change it with `echo conserve > ~/.cache/ask-helpers/level` (or `HARNESS_LEVEL`), per task in your prompt ("helpers: max", "no helpers"), or per repo with `git config harness.autoReview false`. Cloud sessions (Claude Code on the web without your computer) have no signed-in helpers, so the hooks do nothing there; use Remote Control to run phone and web sessions on your computer.
+
+### The write block
+At level max, the PreToolUse hook refuses Claude's own Write, Edit or MultiEdit when it adds **40 or more new lines to a code file**, and tells Claude to hand the job to a helper in a worktree. It never blocks when:
+- the file isn't code (docs, config, JSON, YAML and other non-code extensions; files with no extension unless they start with `#!`), or is generated (`node_modules`, `build`, `dist`, `.dart_tool`, `vendor`, `*.g.dart`, `*.min.*`, an `@generated` / `DO NOT EDIT` header);
+- the lines are not new: lines already in the old text, or code moved from elsewhere in the repo (lines of 12+ characters found by `git grep`, so a rename or a move passes);
+- both helpers are out (quota, rate limit, auth);
+- in this session, the last `ask-helper --task code` call in the last 30 minutes failed, timed out, made no changes, or answered in text instead of a worktree;
+- the session says `helpers: claude` (the override for urgent fixes: Claude may write code itself for the rest of the session) or `helpers: off`;
+- the repo has `git config harness.writeBlock false`, or the level isn't max.
+
+Tune it with `HARNESS_BLOCK_MIN_LINES` (default 40) and `HARNESS_BLOCK_GRACE` (seconds, default 1800). Every decision goes to `hooks.log`.
+
+### Effort by task size
+`ask-helper --task code --size small|medium|large` picks Gemini's effort: small → `gemini-4-hydrogen-medium`, medium and large → `-high`. Grok runs `grok-4.5` for all sizes. An explicit `--effort` or `--model`, or a session pin, wins. Claude keeps the hard parts (design, tricky core logic, final checks); `templates/CLAUDE.md` tells it to use cheaper Claude models (Haiku or Sonnet) for its own sub-agents doing searches and mechanical edits.
 
 `helper-stats` shows runs and tokens for all three (Claude from its local transcripts, the helpers from a usage ledger) so you can see whether the shift is happening. `ask-helper` routes each task to the right helper and falls back automatically.
 
@@ -87,7 +102,7 @@ New Claude Code sessions pick up the rules. Override them per repo in that repo'
 ## Usage
 
 ```
-ask-helper --task review|read|code [--prefer grok|gemini] [any ask-<helper> option] PROMPT...
+ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini] [any ask-<helper> option] PROMPT...
                                              (routes to a helper, falls back to the other, prints ROUTE:)
 helper-stats [--days N] [--brief] [--json]   (runs and tokens for Claude, Grok and Gemini; default 7 days)
 ask-<helper> [--task review|read|code] [--cwd DIR] [--timeout SECONDS] [--model ID] PROMPT...
@@ -96,7 +111,7 @@ ask-<helper> --list-worktrees | --discard NAME   [--cwd REPO]
 ask-<helper> --status | --reset          (add --effort low|medium|high to change thinking effort; xhigh: Gemini only)
 helper-smoke                                 (end-to-end check of both helpers and the hooks, a few minutes)
 harness-install-hooks [--remove] [--dry-run] (register the hooks in ~/.claude/settings.json)
-harness-hook session-start|prompt|stop       (called by Claude Code, hook JSON on stdin)
+harness-hook session-start|prompt|pre-write|stop  (called by Claude Code, hook JSON on stdin)
 ```
 
 - Piped input is appended to the prompt.
@@ -113,10 +128,11 @@ Type a line on its own in any message of a local session (start or middle):
 | `helpers: grok` / `helpers: gemini` | That helper first, the other as backup, then Claude |
 | `helpers: gemini xhigh`, `helpers: grok medium` | Same, with that effort for the chosen helper |
 | `helpers: grok grok-4.7`, `helpers: gemini gemini-4-hydrogen-medium` | Same, with that model for the chosen helper |
-| `helpers: off` | No helper calls and no automatic reviews |
+| `helpers: claude` | Helpers as usual, but no write block: Claude may write code itself (for urgent fixes) |
+| `helpers: off` | No helper calls, no automatic reviews and no write block |
 | `helpers: auto` | Back to the default (Gemini first, Grok backup) |
 
-- The UserPromptSubmit hook saves it in `~/.cache/ask-helpers/sessions/<session id>` (removed after 14 days) and shows it on every reminder line: `[helpers] level conserve | session: grok first (grok-4.7), gemini backup | ...`.
+- The UserPromptSubmit hook saves it in `~/.cache/ask-helpers/sessions/<session id>` (removed after 14 days) and shows it on every reminder line: `[helpers] level max | session: grok first (grok-4.7), gemini backup | ...`.
 - The session-start hook puts `HARNESS_SESSION_ID` in the environment of the session's Bash commands, so `ask-helper` follows the choice without extra flags; the Stop hook passes it to the automatic review.
 - The effort or model goes to the chosen helper only; the backup runs with its defaults. An explicit `--prefer`, `--model` or `--effort` on a call wins.
 - Other sessions are not affected. A mention inside a sentence ("use helpers: grok") is ignored; the line must hold only the command.
@@ -142,7 +158,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 6 December 2026** (per-session helper choice tested with stub helpers in the cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
+**Last verified: 16 December 2026** (write block, max default and `--size` tiers tested with stub helpers in the cloud, 41 checks in `tests/write-block-test.sh`; not yet run on the PC. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.

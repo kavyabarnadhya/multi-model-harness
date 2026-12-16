@@ -57,6 +57,22 @@ if [ ${#helpers[@]} -eq 2 ]; then
     sjson="{\"cwd\":\"$repo\",\"session_id\":\"smoke-1\",\"prompt\":\"helpers: grok medium\"}"
     check "hook session choice" 30 bash -c "echo '$sjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook prompt | grep -q 'session: grok first (medium)' && [ \"\$(cat '$hookstate/sessions/smoke-1')\" = 'grok medium' ]"
     rm -f "$hookstate/sessions/smoke-1"
+    # Write block (level max): 60 new lines of Python are denied; docs, "helpers: claude" and moved code pass.
+    pwstate=$(mktemp -d)
+    pwlines=$(for i in $(seq 1 60); do printf '    total_%s = compute_value(%s, factor=%s)\\n' "$i" "$i" "$i"; done)
+    pw() { printf '{"cwd":"%s","session_id":"%s","tool_name":"Write","tool_input":{"file_path":"%s","content":"%s"}}' "$repo" "$2" "$repo/$1" "$pwlines" > "$pwstate/in.json"; }
+    pwrun() { HELPER_STATE_DIR="$pwstate" HARNESS_LEVEL=max CLAUDE_CODE_REMOTE= harness-hook pre-write < "$pwstate/in.json"; }
+    pw new_code.py smoke-2
+    check "write block denies new code" 30 bash -c "$(declare -f pwrun); pwstate='$pwstate'; pwrun | grep -q '\"permissionDecision\":\"deny\"'"
+    pw notes.md smoke-2
+    check "write block allows docs" 30 bash -c "$(declare -f pwrun); pwstate='$pwstate'; [ -z \"\$(pwrun)\" ]"
+    printf '{"cwd":"%s","session_id":"smoke-3","prompt":"helpers: claude"}' "$repo" | HELPER_STATE_DIR="$pwstate" CLAUDE_CODE_REMOTE= harness-hook prompt > /dev/null
+    pw new_code.py smoke-3
+    check "write block allows helpers: claude" 30 bash -c "$(declare -f pwrun); pwstate='$pwstate'; [ -z \"\$(pwrun)\" ]"
+    printf "$pwlines" > "$repo/old_code.py"
+    pw new_code.py smoke-2
+    check "write block allows moved code" 30 bash -c "$(declare -f pwrun); pwstate='$pwstate'; [ -z \"\$(pwrun)\" ]"
+    rm -rf "$pwstate" "$repo/old_code.py"
     check "hook auto-review" 600 bash -c "echo '$hookjson' | HELPER_STATE_DIR='$hookstate' CLAUDE_CODE_REMOTE= harness-hook stop | grep -q 'Automatic review'"
     rm -rf "$hookstate" "$repo/hook_check.py"
   else

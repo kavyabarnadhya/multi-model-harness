@@ -1,5 +1,29 @@
 # Findings (November 2026)
 
+## Update, 16 Dec 2026: helpers write the code first (max default, write block, effort tiers)
+- **What we saw:** Claude's quota still ran out first while Gemini and Grok sat mostly unused. Only the Stop review was forced; everything else was left to Claude, the default level (conserve) kept coding with Claude, and max was only reached through the desktop app's 80% usage check.
+- **Change 1, max by default.** Helpers write any well-specified code; Claude plans, keeps the hard core logic and verifies.
+- **Change 2, the write block (new PreToolUse hook `pre-write`).** At level max a Write, Edit or MultiEdit that adds 40+ new lines to a code file is denied with `permissionDecision: deny` and a reason that gives the `ask-helper` command. Guards, chosen by the owner so the block can't trap a session:
+  - only new hand-written code counts: lines already in the old text, lines found elsewhere in the repo by `git grep` (moves, renames), docs, config, generated files and build folders are left out;
+  - it lifts when both helpers are out, or when the session's last helper code call in 30 minutes failed, made no changes or answered in text (the wrappers now write `code-last` in the state folder);
+  - override: `helpers: claude` for the rest of the session; per repo `git config harness.writeBlock false`.
+- **Change 3, effort by task size.** `ask-helper --size small|medium|large` for code: Gemini medium for small, high for medium and large. Claude's own sub-agents should use Haiku or Sonnet for searches and mechanical edits, Opus for planning and the final check (a template rule; Claude Code has no hook for it).
+- **Which helper first, checked against public benchmarks (16 Dec 2026).** The owner expected Grok to be the better coder. The public numbers don't settle it, because the two were measured on different tests:
+
+  | | Gemini 4 Hydrogen | Grok 4.5 |
+  |---|---|---|
+  | Terminal-Bench 4.1 (public leaderboard) | 56.4% (Google's own: 57.0%) | 12.4% |
+  | Terminal-Bench 2.1 | none found | 83.3% (xAI's own), 67.8% (Vals AI) |
+  | SWE-bench Pro | none found | 64.7% (xAI's own) |
+  | LiveCodeBench | none found | 87.4% (Vals AI) |
+  | Artificial Analysis Intelligence Index | 27 / 41 / 51 / 54 (low / medium / high / xhigh) | not compared here |
+
+  Sources: benchlm.ai and emergent.sh (Hydrogen), apidog and benchlm.ai (Grok 4.5), artificialanalysis.ai. SWE-bench Verified and Aider scores weren't published for either. Grok 4.7 scores 46 on the AA index at xhigh but used about 81k output tokens a task and timed out at 600 s here (5 Dec), so the wrapper stays on grok-4.5.
+  - On the one test both took (Terminal-Bench 4.1), Gemini is far ahead, and on our own review test (5 Dec) Gemini high found more real bugs, faster. So **Gemini stays first** for code, Grok second, and Grok is used for second opinions on tricky code so a different model checks it.
+  - **Still to do on the PC:** a head-to-head coding test (the same two or three specs through `ask-gemini` and `ask-grok` in worktrees, tests run by Claude). If Grok wins, use `helpers: grok` per session, or flip the default order in `ask-helper`.
+- **Cloud sessions stay on Claude** (owner's choice): Google AI Pro includes no Gemini API access outside AI Studio, and xAI API calls are billed separately, so the cloud would need paid keys. The hooks still exit when `CLAUDE_CODE_REMOTE=true`.
+- **Tested** with stub helpers in the cloud only: `tests/write-block-test.sh` (41 checks: block, size threshold, docs/config/build/generated, extensionless scripts, Edit and MultiEdit, moved code, helpers out, failed/empty/text runs per session and grace period, `helpers: claude` and `auto`, `harness.writeBlock`, cloud, level, `--size` routing, the `code-last` record, the installed PreToolUse entry). Not yet measured: whether Claude, once blocked, writes good specs or tries to split edits under 40 lines; check `hooks.log` (`event=pre-write`) after a week.
+
 ## Update, 6 Dec 2026: per-session helper choice
 - The user can pin a helper (and an effort or model) for one session by typing `helpers: grok|gemini [effort|model]`, or `helpers: off` / `helpers: auto`. Asked for so Grok or Gemini can be used for a whole session, or from the middle of one.
 - How it reaches every call: SessionStart writes `export HARNESS_SESSION_ID=<id>` to `CLAUDE_ENV_FILE`, so the Bash tool's `ask-helper` reads `~/.cache/ask-helpers/sessions/<id>`; the Stop hook sets the same variable from its input's `session_id`. No new flags for Claude to remember.
