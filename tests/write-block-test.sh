@@ -3,6 +3,7 @@
 # Run from the repo root: bash tests/write-block-test.sh bin
 BIN=$(readlink -f "${1:-bin}")
 T=$(mktemp -d)
+TW=$(cygpath -m "$T" 2>/dev/null || echo "$T")  # Windows node can't open MSYS /tmp paths
 export HOME="$T/home" HELPER_STATE_DIR="$T/state"
 mkdir -p "$HOME" "$HELPER_STATE_DIR" "$T/stubs"
 unset CLAUDE_CODE_REMOTE HARNESS_LEVEL HARNESS_SESSION_ID
@@ -118,7 +119,7 @@ ok "record: worktree with changes" '[ "$(rec 0 wt "")" = "ok s1" ]'
 
 # install-hooks registers PreToolUse
 CLAUDE_SETTINGS="$T/settings.json" harness-install-hooks --dry-run > "$T/dry.json" 2> /dev/null
-ok "install adds a PreToolUse Write|Edit|MultiEdit hook" 'node -e "const s=require(\"$T/dry.json\"); const g=s.hooks.PreToolUse[0]; process.exit(g.matcher===\"Write|Edit|MultiEdit\" && g.hooks[0].command.endsWith(\"pre-write\") ? 0 : 1)"'
+ok "install adds a PreToolUse Write|Edit|MultiEdit hook" 'node -e "const s=require(\"$TW/dry.json\"); const g=s.hooks.PreToolUse[0]; process.exit(g.matcher===\"Write|Edit|MultiEdit\" && g.hooks[0].command.endsWith(\"pre-write\") ? 0 : 1)"'
 
 echo "$pass passed, $fail failed"
 rm -rf "$T"

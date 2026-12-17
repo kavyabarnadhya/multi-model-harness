@@ -158,7 +158,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 16 December 2026** (write block, max default and `--size` tiers tested with stub helpers in the cloud, 41 checks in `tests/write-block-test.sh`; not yet run on the PC. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.331, agy 1.5.24 and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
+**Last verified: 17 December 2026** (write block, max default and `--size` tiers: `helper-smoke` all pass on the PC with real Gemini and Grok, 41 checks in `tests/write-block-test.sh` pass on the PC; `HELPER_WEB` added. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.341, agy 1.5.24 (not re-read on 17 Dec) and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
