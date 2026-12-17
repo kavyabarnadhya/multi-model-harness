@@ -12,6 +12,7 @@ Pipe content in: `git diff | ask-helper --task review "Review this diff"`.
 Helpers are read-only unless you use worktree mode (below): they reply with text (including code), and you apply any changes. The first output line names the helper and model. Gemini takes about 20 s at low effort and 1-2 min for a few hundred lines at high; Grok (grok-4.5) takes 10 s for tiny jobs and 2-6 min for a few hundred lines, so run helper calls in the background when you have other work to do.
 - Piped content without `--cwd` is answered from the content alone (fast). Add `--cwd <repo>` only when the helper needs repo context; it then explores the repo and takes longer.
 - Helpers can't run shell commands. Never ask them to run tests, installs or scripts; you run the tests afterwards.
+- Web research: prefix `HELPER_WEB=1` (read-only runs only) to allow live web search. Grok gets web search + page fetch; Gemini (agy) gets search results only (no page-reading tool). Off by default; use it for research tasks, never for reviews of private code.
 - Read-only Gemini runs have no shell at all, git included: with `--cwd` the wrapper gives Gemini the file list and it reads files only. If it needs a diff or log, pipe it in (`git diff | ask-gemini --task review ...`).
 - Every run keeps a log; failures print `LOG: <folder>` (prompt, raw output, timings). `ask-<helper> --status` shows the last run. Smoke test both helpers with `helper-smoke` (under 2 min).
 

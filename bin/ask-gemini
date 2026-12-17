@@ -46,6 +46,10 @@ git_allow='"command(git diff*)","command(git status*)","command(git log*)","comm
 settings_deny='{"useG1Credits":false,"permissions":{"deny":["command(*)"]}}'
 if [ -n "$WORKTREE" ]; then
   settings='{"useG1Credits":false,"permissions":{"allow":['"$git_allow"']}}'
+elif [ -n "$HELPER_WEB" ]; then
+  # HELPER_WEB=1 (read-only runs only): web search + page reading allowed for research; shell stays denied.
+  settings='{"useG1Credits":false,"permissions":{"allow":["search_web(*)","read_url_content(*)","view_content_chunk(*)"],"deny":["command(*)"]}}'
+  settings_deny=$settings
 else
   settings=$settings_deny
 fi
@@ -61,7 +65,7 @@ list_files() {
 }
 FILE_LIST_MAX=1500
 if [ -z "$WORKTREE" ]; then
-  note="Tool rules for this run: run_command is blocked, every call is refused (git too), so never call it. Read files with read_file only. Do not start subagents, do not write a plan file, and do not ask questions or ask to proceed: nobody can answer. Give your complete answer in this one reply."
+  note="Tool rules for this run: run_command is blocked, every call is refused (git too), so never call it. Read files with read_file only.${HELPER_WEB:+ Web search and reading web pages are allowed for this task.} Do not start subagents, do not write a plan file, and do not ask questions or ask to proceed: nobody can answer. Give your complete answer in this one reply."
   files=$(list_files | head -n $((FILE_LIST_MAX + 1)))
   if [ -n "$files" ]; then
     n=$(printf '%s\n' "$files" | wc -l)

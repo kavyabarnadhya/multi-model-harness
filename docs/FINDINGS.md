@@ -1,5 +1,10 @@
 # Findings (November 2026)
 
+## Update, 17 Dec 2026: HELPER_WEB brought into the repo; write-block test runs on Windows
+
+- **`HELPER_WEB=1` (web research for read-only runs)** had been added to the PC's `~/bin/ask-gemini` and `ask-grok` and to the live `~/.claude/CLAUDE.md` only, so a repo deploy would have dropped it. It is now in the repo and the template. Off by default; ignored in worktree (code) runs, where web search stays off. Grok gets `web_search` + `web_fetch`; Gemini (agy) gets `search_web`, `read_url_content` and `view_content_chunk`, with the shell still denied. Never use it for reviews of private code.
+- **`tests/write-block-test.sh` passed 40 of 41 on the PC** and failed only the install check: Windows `node` can't open the MSYS `/tmp/...` path. The test now converts it with `cygpath -m`.
+
 ## Update, 16 Dec 2026: helpers write the code first (max default, write block, effort tiers)
 - **What we saw:** Claude's quota still ran out first while Gemini and Grok sat mostly unused. Only the Stop review was forced; everything else was left to Claude, the default level (conserve) kept coding with Claude, and max was only reached through the desktop app's 80% usage check.
 - **Change 1, max by default.** Helpers write any well-specified code; Claude plans, keeps the hard core logic and verifies.

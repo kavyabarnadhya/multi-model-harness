@@ -32,11 +32,14 @@ new_run_dir
 # workflow (enter_plan_mode, ask_user_question, plan file), which a headless run never finishes.
 # In a worktree, edits are allowed by a rule scoped to that folder: acceptEdits alone still blocks headless
 # edits, and unscoped rules or --sandbox (not enforced on Windows) let grok write anywhere.
-args=(--permission-mode default --no-plan --no-subagents --disable-web-search)
+# HELPER_WEB=1 (read-only runs only): allow grok's web search + web fetch for research tasks; off by default.
+args=(--permission-mode default --no-plan --no-subagents)
 if [ -n "$WORKTREE" ]; then
-  args+=(--tools read_file,grep,list_dir,search_replace,write --allow "Edit($(cygpath -m "$CWD")/**)")
+  args+=(--disable-web-search --tools read_file,grep,list_dir,search_replace,write --allow "Edit($(cygpath -m "$CWD")/**)")
+elif [ -n "$HELPER_WEB" ]; then
+  args+=(--tools read_file,grep,list_dir,web_search,web_fetch)
 else
-  args+=(--tools read_file,grep,list_dir)
+  args+=(--disable-web-search --tools read_file,grep,list_dir)
 fi
 # streaming-json emits a "thought" event every few words, which lets run_watched tell slow from stuck.
 args+=(--output-format streaming-json -m "$MODEL" --cwd "$(cygpath -w "$CWD")")
