@@ -243,7 +243,7 @@ session_set() {
         return
       fi
       echo "$CMD $CMD_OPT" > "$SESSIONS_DIR/$SESSION_ID"
-      echo "The user set this session's helpers: $CMD first${CMD_OPT:+ ($CMD_OPT)}, the other helper as backup, then you. ask-helper and the automatic review apply it by themselves: call ask-helper without --prefer, --model or --effort unless the user asks for something else for one task. Confirm in one line." ;;
+      echo "The user set this session's helpers: $CMD first${CMD_OPT:+ ($CMD_OPT)}, the other helper as backup, then you. The automatic review applies it by itself; for your own calls, use ask-helper --session $SESSION_ID (no --prefer, --model or --effort unless the user asks for something else for one task). Confirm in one line." ;;
   esac
 }
 
@@ -419,7 +419,10 @@ prompt() {
   fi
   session_load
   [ -n "$note" ] && echo "$note"
-  echo "[helpers] level $lvl | session: $(session_desc) | $(helper_status) | hand off per ~/.claude/CLAUDE.md"
+  # With a choice saved, the line carries the session id: the shell may not have HARNESS_SESSION_ID (Windows).
+  local sid=""
+  [ -n "$SESSION_ID" ] && [ -f "$SESSIONS_DIR/$SESSION_ID" ] && sid=" | call ask-helper --session $SESSION_ID"
+  echo "[helpers] level $lvl | session: $(session_desc)$sid | $(helper_status) | hand off per ~/.claude/CLAUDE.md"
 }
 
 stop() {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ask-helper: route a task to the right helper and fall back to the other one when it is unavailable.
 # Usage: ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini]
-#                   [any ask-grok/ask-gemini options] PROMPT...
+#                   [--session ID] [any ask-grok/ask-gemini options] PROMPT...
 # Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found,
 # 5 Dec 2026, and leads Grok 4.5 on the one coding benchmark both have, Terminal-Bench 4.1; see FINDINGS).
 # --size picks Gemini's effort for code by how big the job is (Grok keeps its default):
@@ -10,22 +10,26 @@
 # Session choice: with $HARNESS_SESSION_ID set (harness-hook puts it in every Bash command of a Claude Code
 # session) and no --prefer, the user's "helpers: ..." choice for that session applies: grok|gemini first,
 # with its effort or model given to that helper only, or "off" (exit 3 at once).
+# --session ID names the session explicitly (the reminder line prints it when the user has chosen), for
+# shells where the environment variable does not reach the command (Windows, 6 Dec 2026).
 # Prints "ROUTE: ..." lines saying who was tried, then the answering helper's output.
 # Exit: 0 answered; 3 both unavailable (HELPER_UNAVAILABLE: all (...)); 4 a helper error on the last try.
 
-task=read prefer="" size="" args=()
+task=read prefer="" size="" sid="" args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --task)   task=$2; args+=("$1" "$2"); shift 2 ;;
     --prefer) prefer=$2; shift 2 ;;
     --size)   size=$2; shift 2 ;;
+    --session) sid=$2; shift 2 ;;
     *)        args+=("$1"); shift ;;
   esac
 done
 
 pin=() pinned=""
-if [ -z "$prefer" ] && [ -n "${HARNESS_SESSION_ID:-}" ]; then
-  sfile="${HELPER_STATE_DIR:-$HOME/.cache/ask-helpers}/sessions/${HARNESS_SESSION_ID//[^A-Za-z0-9-]/}"
+sid=${sid:-${HARNESS_SESSION_ID:-}}
+if [ -z "$prefer" ] && [ -n "$sid" ]; then
+  sfile="${HELPER_STATE_DIR:-$HOME/.cache/ask-helpers}/sessions/${sid//[^A-Za-z0-9-]/}"
   if [ -f "$sfile" ]; then
     read -r sprefer sopt < "$sfile"
     case "$sprefer" in

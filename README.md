@@ -133,7 +133,7 @@ Type a line on its own in any message of a local session (start or middle):
 | `helpers: auto` | Back to the default (Gemini first, Grok backup) |
 
 - The UserPromptSubmit hook saves it in `~/.cache/ask-helpers/sessions/<session id>` (removed after 14 days) and shows it on every reminder line: `[helpers] level max | session: grok first (grok-4.7), gemini backup | ...`.
-- The session-start hook puts `HARNESS_SESSION_ID` in the environment of the session's Bash commands, so `ask-helper` follows the choice without extra flags; the Stop hook passes it to the automatic review.
+- The session-start hook puts `HARNESS_SESSION_ID` in the environment of the session's Bash commands, so `ask-helper` follows the choice without extra flags; the Stop hook passes it to the automatic review. On the PC that variable did not reach Claude's own commands (6 Dec 2026 check), so once you have chosen, the reminder line also carries the session id and Claude calls `ask-helper --session <id>`; the flag works wherever the variable doesn't.
 - The effort or model goes to the chosen helper only; the backup runs with its defaults. An explicit `--prefer`, `--model` or `--effort` on a call wins.
 - Other sessions are not affected. A mention inside a sentence ("use helpers: grok") is ignored; the line must hold only the command.
 
