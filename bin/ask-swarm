@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# ask-swarm: run independent helper jobs side by side, each through ask-helper.
+# Usage: ask-swarm [--cwd REPO] [--timeout SECONDS] JOBS.json|-
+#   JOBS.json: [{"name":"parser","task":"code","size":"medium","prompt":"..."},
+#               {"name":"survey","task":"read","prompt":"..."},
+#               {"name":"research","task":"read","web":true,"prompt":"..."}]
+#   name     lowercase letters, digits, dashes; a code job gets worktree and branch helper/NAME
+#   task     code | read | review
+#   size     small | medium | large (code)
+#   helper   gemini | grok, to override the default order (or the session's "helpers: ..." choice)
+#   web      true: web research (Grok first). Runs outside the repo, so no code goes along with it.
+#   review   false: skip the second review of a code job (by default the other model reads the diff
+#            with the worktree open)
+# At most HARNESS_SWARM_GEMINI (2) Gemini and HARNESS_SWARM_GROK (1) Grok jobs run at once; the rest
+# wait their turn. A job whose helper is out falls back to the other one, as ask-helper does.
+# Nothing is merged: review each branch, run the tests, then git merge --squash and --discard.
+# Exit: 0 all jobs answered; 3 some job found both helpers unavailable; 4 some job failed.
+
+LIBDIR=$(dirname "$(readlink -f "$0")")
+. "$LIBDIR/helper-lib.sh"
+usage() { sed -n '2,19p' "$LIBDIR/ask-swarm" | sed 's/^# \{0,1\}//'; }
+fail() { echo "HELPER_ERROR: swarm ($1)"; exit 4; }
+
+CWD=$PWD timeout="" jobs=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cwd)     CWD=$2; shift 2 ;;
+    --timeout) timeout=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -)         jobs=-; shift ;;
+    -*)        fail "unknown option $1" ;;
+    *)         jobs=$1; shift ;;
+  esac
+done
+[ -n "$jobs" ] || { usage; exit 4; }
+[ "$jobs" = - ] || [ -f "$jobs" ] || fail "no such jobs file: $jobs"
+[ -d "$CWD" ] || fail "no such directory: $CWD"
+CWD=$(cygpath -u "$CWD")
+
+CAP_GEMINI=${HARNESS_SWARM_GEMINI:-2}
+CAP_GROK=${HARNESS_SWARM_GROK:-1}
+SHOW=${HARNESS_SWARM_SHOW:-60}   # lines of each answer printed; the rest is in the job's file
+for n in "$CAP_GEMINI" "$CAP_GROK"; do
+  case "$n" in ''|*[!0-9]*|0) fail "HARNESS_SWARM_GEMINI and HARNESS_SWARM_GROK must be 1 or more" ;; esac
+done
+
+# The session's "helpers: ..." choice (ask-helper applies it per job; here it decides the queue).
+pin=""
+if [ -n "${HARNESS_SESSION_ID:-}" ]; then
+  sfile="$HELPER_STATE_DIR/sessions/${HARNESS_SESSION_ID//[^A-Za-z0-9-]/}"
+  [ -f "$sfile" ] && read -r pin _ < "$sfile"
+fi
+[ "$pin" = off ] && { echo "HELPER_UNAVAILABLE: all (the user turned helpers off for this session)"; exit 3; }
+
+mkdir -p "$HELPER_STATE_DIR/swarm"
+ls -1d "$HELPER_STATE_DIR/swarm"/*/ 2> /dev/null | sort | head -n -9 | while read -r old; do rm -rf "$old"; done
+out="$HELPER_STATE_DIR/swarm/$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$out"
+if [ "$jobs" = - ]; then cat > "$out/jobs.json"; else cp "$jobs" "$out/jobs.json"; fi
+
+# Check the list and write each prompt to its own file; one \x1f record per job comes back.
+list=$(node -e '
+  const fs = require("fs");
+  const [file, dir] = process.argv.slice(1);
+  const bad = (why) => { console.log(why); process.exit(1); };
+  let jobs;
+  try { jobs = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch (e) { bad(`not valid JSON: ${e.message}`); }
+  if (!Array.isArray(jobs) || !jobs.length) bad("the jobs file must be a non-empty JSON array");
+  const seen = new Set();
+  const rows = jobs.map((j, i) => {
+    const name = String(j.name || "");
+    if (!/^[a-z0-9-]+$/.test(name)) bad(`job ${i + 1}: name must be lowercase letters, digits, dashes`);
+    if (seen.has(name)) bad(`job name used twice: ${name}`);
+    seen.add(name);
+    if (!["code", "read", "review"].includes(j.task)) bad(`${name}: task must be code, read or review`);
+    if (j.size && !["small", "medium", "large"].includes(j.size)) bad(`${name}: size must be small, medium or large`);
+    if (j.helper && !["gemini", "grok"].includes(j.helper)) bad(`${name}: helper must be gemini or grok`);
+    if (j.web && j.task === "code") bad(`${name}: web research is read-only; give it task read`);
+    if (!String(j.prompt || "").trim()) bad(`${name}: empty prompt`);
+    fs.writeFileSync(`${dir}/${name}.prompt`, String(j.prompt));
+    return [name, j.task, j.size || "", j.helper || "", j.web ? "1" : "", j.review === false ? "" : "1"].join("\x1f");
+  });
+  console.log(rows.join("\n"));
+' "$(cygpath -w "$out/jobs.json")" "$(cygpath -w "$out")") || fail "$list"
+
+NAME=() TASK_=() SIZE=() HELPER_=() WEB=() REVIEW=() DIR=() STATE=() PID=() RC=()
+while IFS=$'\x1f' read -r name task size helper web review; do
+  NAME+=("$name") TASK_+=("$task") SIZE+=("$size") HELPER_+=("$helper") WEB+=("$web") REVIEW+=("$review")
+  DIR+=("$CWD") STATE+=(queued) PID+=("") RC+=("")
+done <<< "$(tr -d '\r' <<< "$list")"
+njobs=${#NAME[@]}
+
+if printf '%s\n' "${TASK_[@]}" | grep -qx code; then
+  git -C "$(cygpath -m "$CWD")" rev-parse -q --verify HEAD > /dev/null 2>&1 || fail "code jobs need a git repo with a commit (--cwd)"
+fi
+
+slot() { # which helper's limit job $1 counts against
+  local i=$1
+  if [ -n "${HELPER_[i]}" ]; then echo "${HELPER_[i]}"
+  elif [ "$pin" = grok ] || [ "$pin" = gemini ]; then echo "$pin"
+  elif [ "${TASK_[i]}" = review ] || [ -n "${WEB[i]}" ]; then echo grok
+  else echo gemini; fi
+}
+
+launch() {
+  local i=$1 args
+  args=(--task "${TASK_[i]}")
+  [ -n "${HELPER_[i]}" ] && args+=(--prefer "${HELPER_[i]}")
+  [ -n "${SIZE[i]}" ] && args+=(--size "${SIZE[i]}")
+  [ -n "$timeout" ] && args+=(--timeout "$timeout")
+  # A web job gets no --cwd: ask-helper then runs it in an empty folder.
+  [ -z "${WEB[i]}" ] && args+=(--cwd "${DIR[i]}")
+  [ "${TASK_[i]}" = code ] && args+=(--worktree "${NAME[i]}")
+  ( HELPER_WEB=${WEB[i]} "$LIBDIR/ask-helper" "${args[@]}" < "$out/${NAME[i]}.prompt" \
+      > "$out/${NAME[i]}.txt" 2> "$out/${NAME[i]}.err"
+    echo $? > "$out/${NAME[i]}.rc" ) &
+  PID[i]=$!
+  STATE[i]=running
+  echo "SWARM: started ${NAME[i]} (${TASK_[i]}, $(slot "$i"))"
+}
+
+answered_by() { grep -m1 -E '^\[(gemini|grok)' "$1" | sed -E 's/^\[(gemini|grok).*/\1/'; }
+
+# A code job that left a branch gets a second look from the other model, with the worktree open.
+queue_review() {
+  local i=$1 f="$out/${NAME[$1]}.txt" base wt writer other name
+  base=$(sed -n -E 's/^BRANCH: .*\(based on ([0-9a-f]+)\).*/\1/p' "$f" | head -1)
+  wt=$(sed -n 's/^WORKTREE: //p' "$f" | head -1 | tr -d '\r')
+  [ -n "$base" ] && [ -n "$wt" ] || return 0
+  wt=$(cygpath -u "$wt")
+  writer=$(answered_by "$f")
+  other=grok; [ "$writer" = grok ] && other=gemini
+  name="${NAME[i]}.review"
+  {
+    echo "Review this diff, written by $writer for the job below. The repo it changes is the current folder: read callers and related files where it matters. Report only real bugs in, or caused by, the changed lines, at most 8 bullets, each with file:line and a one-line fix. If there is nothing important, reply exactly: No significant issues."
+    printf '\nJob:\n'; cat "$out/${NAME[i]}.prompt"; printf '\n\nDiff:\n'
+    git -C "$(cygpath -m "$wt")" diff --no-color --no-ext-diff "$base" HEAD 2> /dev/null | head -n 1500
+  } > "$out/$name.prompt"
+  NAME+=("$name") TASK_+=(review) SIZE+=("") HELPER_+=("$other") WEB+=("") REVIEW+=("") DIR+=("$wt")
+  STATE+=(queued) PID+=("") RC+=("")
+}
+
+finish() {
+  local i=$1
+  RC[i]=$(cat "$out/${NAME[i]}.rc" 2> /dev/null)
+  [ -n "${RC[i]}" ] || RC[i]=4
+  STATE[i]=done
+  echo "SWARM: finished ${NAME[i]} (exit ${RC[i]})"
+  if [ "${TASK_[i]}" = code ] && [ -n "${REVIEW[i]}" ] && [ "${RC[i]}" = 0 ]; then queue_review "$i"; fi
+}
+
+trap 'for p in "${PID[@]}"; do [ -n "$p" ] && kill "$p" 2> /dev/null; done; exit 4' INT TERM
+echo "SWARM: $njobs job(s), at most $CAP_GEMINI Gemini and $CAP_GROK Grok at once. Results in $(cygpath -w "$out")"
+while :; do
+  busy_gemini=0 busy_grok=0 left=0
+  for i in "${!NAME[@]}"; do
+    [ "${STATE[i]}" = running ] || continue
+    if [ -f "$out/${NAME[i]}.rc" ] || ! kill -0 "${PID[i]}" 2> /dev/null; then
+      wait "${PID[i]}" 2> /dev/null
+      finish "$i"
+    elif [ "$(slot "$i")" = grok ]; then busy_grok=$((busy_grok + 1))
+    else busy_gemini=$((busy_gemini + 1))
+    fi
+  done
+  for i in "${!NAME[@]}"; do
+    case "${STATE[i]}" in
+      queued)
+        left=1
+        if [ "$(slot "$i")" = grok ]; then
+          [ "$busy_grok" -lt "$CAP_GROK" ] && { launch "$i"; busy_grok=$((busy_grok + 1)); }
+        else
+          [ "$busy_gemini" -lt "$CAP_GEMINI" ] && { launch "$i"; busy_gemini=$((busy_gemini + 1)); }
+        fi ;;
+      running) left=1 ;;
+    esac
+  done
+  [ "$left" = 0 ] && break
+  sleep 1
+done
+
+show() { # <file>
+  local n
+  n=$(wc -l < "$1")
+  head -n "$SHOW" "$1"
+  [ "$n" -gt "$SHOW" ] && echo "... $((n - SHOW)) more lines in $(cygpath -w "$1")"
+}
+
+rc=0 code_jobs=0 code_failed=0
+for (( i = 0; i < njobs; i++ )); do
+  case "${RC[i]}" in 0) status=ok ;; 3) status="no helper available" ;; *) status=failed ;; esac
+  printf '\n== %s (%s): %s ==\n' "${NAME[i]}" "${TASK_[i]}" "$status"
+  show "$out/${NAME[i]}.txt"
+  [ "${RC[i]}" = 0 ] || { [ -s "$out/${NAME[i]}.err" ] && show "$out/${NAME[i]}.err"; }
+  if [ "${TASK_[i]}" = code ]; then
+    code_jobs=1
+    { [ "${RC[i]}" != 0 ] || grep -q '^NO_CHANGES:' "$out/${NAME[i]}.txt"; } && code_failed=1
+  fi
+  for (( r = njobs; r < ${#NAME[@]}; r++ )); do
+    [ "${NAME[r]}" = "${NAME[i]}.review" ] || continue
+    [ "$(answered_by "$out/${NAME[r]}.txt")" = "$(answered_by "$out/${NAME[i]}.txt")" ] && [ "${RC[r]}" = 0 ] \
+      && echo "NOTE: the other model was unavailable, so the writer's own model reviewed this"
+    if [ "${RC[r]}" = 0 ]; then echo "-- review of ${NAME[i]} --"; else echo "-- ${NAME[i]} was not reviewed --"; fi
+    show "$out/${NAME[r]}.txt"
+  done
+  case "${RC[i]}" in 0) ;; 3) [ "$rc" = 0 ] && rc=3 ;; *) rc=4 ;; esac
+done
+
+# harness-hook's write block reads this: after a piece a helper could not do, Claude may write it.
+if [ "$code_jobs" = 1 ]; then
+  outcome=ok; [ "$code_failed" = 1 ] && outcome=fail
+  echo "$(date +%s) $outcome ${HARNESS_SESSION_ID//[^A-Za-z0-9-]/}" > "$HELPER_STATE_DIR/code-last"
+fi
+exit $rc

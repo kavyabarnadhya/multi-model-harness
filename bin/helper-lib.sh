@@ -13,6 +13,7 @@ AUTH_TTL=$((365 * 24 * 3600))   # effectively "until --reset"
 
 IDLE_LIMIT=${HELPER_IDLE_LIMIT:-180}   # seconds with no helper output before the run counts as stuck
 RUNS_KEPT=30
+MODELS_TTL=${HARNESS_MODELS_TTL:-$((6 * 3600))}   # a model list older than this is read again, in the background
 
 die_unavailable() { FAIL_REASON=${1%%[ :,]*}; wt_abort; echo "HELPER_UNAVAILABLE: $HELPER ($1)"; log_hint; exit 3; }
 die_error()       { FAIL_REASON=error; wt_abort; echo "HELPER_ERROR: $HELPER ($1)"; log_hint; exit 4; }
@@ -38,8 +39,8 @@ state_get() {
 
 state_clear() {
   [ -f "$HELPER_STATE_FILE" ] || return 0
-  grep -v "^$HELPER " "$HELPER_STATE_FILE" > "$HELPER_STATE_FILE.tmp"
-  mv -f "$HELPER_STATE_FILE.tmp" "$HELPER_STATE_FILE"
+  grep -v "^$HELPER " "$HELPER_STATE_FILE" > "$HELPER_STATE_FILE.tmp.$$"   # swarm runs write side by side
+  mv -f "$HELPER_STATE_FILE.tmp.$$" "$HELPER_STATE_FILE"
 }
 
 state_set() { # <seconds> <reason>
@@ -88,6 +89,74 @@ handle_failure() { # <all output> <one-line detail>
     model-unavailable) die_unavailable "model-unavailable: $MODEL" ;;
     *)          die_error "$(short_detail "$2")" ;;
   esac
+}
+
+# --- models: always the newest the CLI offers (helper-models.js does the choosing) ---
+
+models_js() {
+  HELPER_STATE_DIR="$(cygpath -w "$HELPER_STATE_DIR")" node "$(cygpath -w "$LIBDIR/helper-models.js")" "$@"
+}
+
+cli_models() { # <helper>: the CLI's own model list
+  case "$1" in
+    gemini) timeout 60 "${AGY_BIN:-$(command -v agy || echo "$HOME/.gemini/bin/agy.exe")}" models ;;
+    grok)   PATH="$HOME/.grok/bin:$PATH" timeout 60 grok models ;;
+  esac
+}
+
+# Reads the list now and prints ids that weren't there before. Fails, keeping the old list, when the
+# CLI gives nothing usable.
+models_refresh() { # <helper>
+  local out
+  mkdir -p "$HELPER_STATE_DIR"
+  : > "$HELPER_STATE_DIR/models-$1.tried"
+  out=$( (sanitize_env; cli_models "$1") < /dev/null 2> /dev/null) || return 1
+  printf '%s\n' "$out" | tr -d '\r' | models_js update "$1"
+}
+
+file_age() { if [ -f "$1" ]; then echo $(( $(date +%s) - $(date -r "$1" +%s) )); else echo 999999999; fi; }
+
+# Never makes a run or a hook wait: the list is read behind its back and used from the next run.
+models_refresh_if_stale() { # <helper>
+  [ "$(file_age "$HELPER_STATE_DIR/models-$1")" -ge "$MODELS_TTL" ] || return 0
+  [ "$(file_age "$HELPER_STATE_DIR/models-$1.tried")" -ge 600 ] || return 0
+  mkdir -p "$HELPER_STATE_DIR" && : > "$HELPER_STATE_DIR/models-$1.tried"
+  ( models_refresh "$1" ) < /dev/null > /dev/null 2>&1 &
+  disown 2> /dev/null
+  return 0
+}
+
+# Sets MODEL and MODEL_NOTE for this task and time limit. Call before the run.
+choose_model() { # [effort]
+  local out
+  models_refresh_if_stale "$HELPER"
+  out=$(models_js choose "$HELPER" "$TASK" "$TIMEOUT" "${1:-}")
+  IFS=$'\x1f' read -r MODEL MODEL_NOTE <<< "$out"
+  [ -n "$MODEL" ] || die_error "could not choose a $HELPER model (is node on PATH?)"
+}
+
+# The CLI rejected the chosen model: forget it, read the list again and choose another. Fails when
+# there is nothing else to try.
+next_model() { # [effort]
+  local bad=$MODEL
+  models_js mark "$HELPER" '*' "$bad" 0 "was rejected"
+  models_js drop "$HELPER" "$bad"
+  models_refresh "$HELPER" > /dev/null || true
+  choose_model "${1:-}"
+  [ "$MODEL" != "$bad" ] || return 1
+  MODEL_NOTE=" ($bad was rejected; picked from the $HELPER model list)"
+  run_note "fallback: $HELPER rejected $bad; retrying with $MODEL"
+}
+
+# A chosen model ran out of time: use another one next time. Ends the run.
+die_slow() { # <what happened> [effort]
+  local slow=$MODEL
+  if [ -n "${MODEL_AUTO:-}" ]; then
+    models_js mark "$HELPER" "$TASK" "$slow" "$TIMEOUT" "timed out"
+    choose_model "${2:-}"
+    [ "$MODEL" != "$slow" ] && { local other=$MODEL; MODEL=$slow; die_unavailable "$1 on $slow; next $TASK run uses $other"; }
+  fi
+  die_unavailable "$1"
 }
 
 # --- run logs and the stuck-run watchdog ---
@@ -267,18 +336,31 @@ wt_setup() { # creates the worktree from HEAD and points CWD at it
   wt_git show-ref --verify --quiet "refs/heads/$WT_BRANCH" && die_error "branch $WT_BRANCH already exists (use --discard $WORKTREE)"
   WT_BASE=$(wt_git rev-parse --short HEAD) || die_error "repo has no commits"
   WT_DIRTY=$(wt_git status --porcelain | head -1)
-  mkdir -p "$WT_ROOT"
-  wt_git worktree add -q -b "$WT_BRANCH" "$(cygpath -m "$WT_DIR")" HEAD 2> /dev/null \
-    || die_error "git worktree add failed for $WT_BRANCH"
+  local added=0
+  wt_lock
+  wt_git worktree add -q -b "$WT_BRANCH" "$(cygpath -m "$WT_DIR")" HEAD 2> /dev/null && added=1
+  wt_unlock
+  [ "$added" = 1 ] || die_error "git worktree add failed for $WT_BRANCH"
   WT_CREATED=1
   CWD=$WT_DIR
 }
 
+# Parallel runs add and remove worktrees of one repo, which git does not guard. A lock left by a
+# killed run is taken over after 30 s.
+wt_lock() {
+  local i
+  mkdir -p "$WT_ROOT"
+  for i in $(seq 1 150); do mkdir "$WT_ROOT/.lock" 2> /dev/null && return 0; sleep 0.2; done
+}
+wt_unlock() { rmdir "$WT_ROOT/.lock" 2> /dev/null; }
+
 wt_remove() {
+  wt_lock
   wt_git worktree remove --force "$(cygpath -m "$WT_DIR")" 2> /dev/null
   rm -rf "$WT_DIR"
   wt_git worktree prune
   wt_git branch -D "$WT_BRANCH" > /dev/null 2>&1
+  wt_unlock
 }
 
 wt_finish() { # commits the helper's edits on its branch and prints where they are

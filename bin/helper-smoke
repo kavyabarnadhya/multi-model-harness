@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# helper-smoke: quick end-to-end check of ask-gemini and ask-grok.
+# helper-smoke: quick end-to-end check of ask-gemini, ask-grok, the model lists and ask-swarm.
 # For each helper: a tiny read-only review, then a worktree code task that must create a one-file diff.
 # Usage: helper-smoke [gemini|grok ...]   (default: both)
 
@@ -29,6 +29,11 @@ check() { # <label> <seconds limit> <command...>
   LAST_OUT=$out
 }
 
+if command -v helper-models > /dev/null; then
+  check "model lists" 150 helper-models --refresh
+  printf '%s\n' "$LAST_OUT" | sed 's/^/    /' | head -8
+fi
+
 for h in "${helpers[@]}"; do
   check "$h review" 120 bash -c "echo 'def add(a, b): return a - b' | ask-$h --task review --cwd '$repo' --timeout 110 'One sentence: is there a bug?'"
   check "$h worktree code" 120 ask-$h --task code --worktree smoke --cwd "$repo" --timeout 110 "Create a file hello.txt containing the single word hi."
@@ -40,8 +45,16 @@ for h in "${helpers[@]}"; do
 done
 
 if [ ${#helpers[@]} -eq 2 ]; then
-  check "router review" 120 bash -c "echo 'def add(a, b): return a - b' | ask-helper --task review --timeout 110 'One sentence: is there a bug?'"
+  check "router review" 240 bash -c "echo 'def add(a, b): return a - b' | ask-helper --task review --timeout 110 'One sentence: is there a bug?'"
   check "usage stats" 60 helper-stats --brief --days 1
+  # Two jobs side by side: a code job (then reviewed by the other model) and a read.
+  if command -v ask-swarm > /dev/null; then
+    printf '%s' '[{"name":"smoke","task":"code","size":"small","prompt":"Create a file hello.txt containing the single word hi."},{"name":"look","task":"read","prompt":"In one sentence, what is in this folder?"}]' > "$repo.jobs.json"
+    check "swarm" 420 ask-swarm --cwd "$repo" --timeout 110 "$repo.jobs.json"
+    printf '%s\n' "$LAST_OUT" | grep -E '^(==|--|\[|NOTE|ROUTE)' | sed 's/^/    /'
+    ask-gemini --discard smoke --cwd "$repo" > /dev/null 2>&1
+    rm -f "$repo.jobs.json"
+  fi
   # The hooks, as Claude Code calls them, in a throwaway state folder (the quota memory is copied in).
   if command -v harness-hook > /dev/null; then
     hookstate=$(mktemp -d)

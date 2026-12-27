@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# helper-models: the Gemini and Grok models the wrappers use.
+# Usage: helper-models             what each helper would use now, and what the CLIs offered last
+#        helper-models --refresh   read `agy models` and `grok models` now (up to a minute each)
+#        helper-models --reset     take back every model set aside after a timeout or a rejection
+#        helper-models --brief     one line, for harness-hook; refreshes an old list in the background
+LIBDIR=$(dirname "$(readlink -f "$0")")
+. "$LIBDIR/helper-lib.sh"
+
+case "${1:-}" in
+  '') models_js show ;;
+  --refresh)
+    rc=0
+    for h in gemini grok; do
+      if new=$(models_refresh "$h"); then
+        [ -n "$new" ] && echo "$h: new model(s): $(echo "$new" | tr '\n' ' ')"
+      else
+        echo "$h: could not read a model list (not installed, signed out, or an older list than the saved one); keeping the old one"
+        rc=1
+      fi
+    done
+    models_js show
+    exit $rc ;;
+  --reset) models_js reset; echo "helper-models: nothing set aside now" ;;
+  --brief)
+    models_refresh_if_stale gemini
+    models_refresh_if_stale grok
+    models_js brief ;;
+  *) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
