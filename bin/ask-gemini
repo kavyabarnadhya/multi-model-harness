@@ -33,8 +33,9 @@ if [ -z "$MODEL" ]; then
 fi
 
 new_run_dir
-# agy streams no thinking events, so silence is normal for it; only the overall timeout applies.
-IDLE_LIMIT=$TIMEOUT
+# agy streams no thinking events, so silence is normal for it; only the overall timeout applies (the
+# idle limit sits past it, so a silent run ends as a timeout, not as "stuck").
+IDLE_LIMIT=$((TIMEOUT + 60))
 
 # --mode plan keeps agy from editing files (accept-edits only inside a worktree);
 # the per-run settings forbid paid G1 credits.
@@ -100,7 +101,7 @@ agy_turn() {
   local p=$1 s=$2 meta; shift 2
   # agy's own --print-timeout ends the turn cleanly; the outer limit is only a backstop.
   TIMEOUT=$((TIMEOUT + 30)) run_watched "$AGY" -p "$p" "${base_args[@]}" --settings "$s" "$@"
-  [ "$RUN_END" = timeout ] && die_slow "timeout after $((TIMEOUT + 30))s" "$EFFORT"
+  [ "$RUN_END" != ok ] && die_slow "timeout after $((TIMEOUT + 30))s" "$EFFORT"
   meta=$(node -e '
     const fs = require("fs");
     const [out, resp] = process.argv.slice(1);

@@ -106,12 +106,15 @@ cli_models() { # <helper>: the CLI's own model list
 
 # Reads the list now and prints ids that weren't there before. Fails, keeping the old list, when the
 # CLI gives nothing usable.
-models_refresh() { # <helper>
-  local out
+models_refresh() { # <helper> [--accept-older]
+  local raw="$HELPER_STATE_DIR/models-$1.raw.$$" rc=0
   mkdir -p "$HELPER_STATE_DIR"
   : > "$HELPER_STATE_DIR/models-$1.tried"
-  out=$( (sanitize_env; cli_models "$1") < /dev/null 2> /dev/null) || return 1
-  printf '%s\n' "$out" | tr -d '\r' | models_js update "$1"
+  # Into a file, not $(...): a child the CLI leaves behind must not hold the run past the time limit.
+  (sanitize_env; cli_models "$1") < /dev/null > "$raw" 2> /dev/null || rc=1
+  [ "$rc" = 0 ] && { tr -d '\r' < "$raw" | models_js update "$1" ${2:-} || rc=1; }
+  rm -f "$raw"
+  return "$rc"
 }
 
 file_age() { if [ -f "$1" ]; then echo $(( $(date +%s) - $(date -r "$1" +%s) )); else echo 999999999; fi; }
@@ -141,7 +144,7 @@ next_model() { # [effort]
   local bad=$MODEL
   models_js mark "$HELPER" '*' "$bad" 0 "was rejected"
   models_js drop "$HELPER" "$bad"
-  models_refresh "$HELPER" > /dev/null || true
+  models_refresh "$HELPER" --accept-older > /dev/null || true
   choose_model "${1:-}"
   [ "$MODEL" != "$bad" ] || return 1
   MODEL_NOTE=" ($bad was rejected; picked from the $HELPER model list)"

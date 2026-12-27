@@ -121,19 +121,18 @@ function markFor(marks, helper, task, id, budget) {
     (m.budget === 0 || budget <= m.budget));
 }
 
-// The last model that worked for this task: the good-models file, else the usage ledger.
-function lastGood(helper, task) {
-  const row = readRows('model-good').find(([h, t]) => h === helper && t === task);
-  if (row) return row[2];
+// Models that worked for this task, latest first: the good-models file, then the usage ledger.
+function goodModels(helper, task) {
+  const ids = readRows('model-good').filter(([h, t]) => h === helper && t === task).map((r) => r[2]).reverse();
   let lines = [];
   try { lines = fs.readFileSync(file('usage.jsonl'), 'utf8').split('\n'); } catch {}
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       const e = JSON.parse(lines[i]);
-      if (e.helper === helper && e.task === task && e.ok && e.model) return e.model;
+      if (e.helper === helper && e.task === task && e.ok && e.model) ids.push(e.model);
     } catch {}
   }
-  return '';
+  return [...new Set(ids)];
 }
 
 const ago = (s) => (s >= 7200 ? `${Math.round(s / 3600)}h` : `${Math.max(1, Math.round(s / 60))}m`);
@@ -144,9 +143,10 @@ function choose(helper, task, budget, effort) {
   const marks = readMarks();
   const mark = markFor(marks, helper, task, newest, budget);
   if (!mark) return [newest, ''];
-  const good = describe(helper, lastGood(helper, task));
-  const goodBase = good && list.find((b) => b.base === good.base);
-  const fallback = [goodBase, ...list.slice(1)].filter(Boolean)
+  const goodBases = goodModels(helper, task)
+    .map((id) => describe(helper, id))
+    .map((d) => d && list.find((b) => b.base === d.base));
+  const fallback = [...goodBases, ...list.slice(1)].filter(Boolean)
     .map((b) => idFor(b, effort))
     .find((id) => !markFor(marks, helper, task, id, budget));
   const what = `newest ${newest} ${mark.why} ${ago(now() - mark.at)} ago`;
@@ -156,13 +156,20 @@ function choose(helper, task, budget, effort) {
 
 // --- commands ---
 
-function update(helper) {
+function update(helper, acceptOlder) {
   const ids = parseList(helper, fs.readFileSync(0, 'utf8'));
-  if (!ids.length) process.exit(1); // signed out, offline or a new output format: keep the old list
+  if (!ids.length) { // signed out, offline or a new output format: keep the old list
+    process.exitCode = 1;
+    return;
+  }
   const old = readCache(helper);
   const oldTop = ranked(helper, old)[0];
   // agy has been seen to answer with a short built-in list; an older set must not replace a newer one.
-  if (oldTop && ranked(helper, ids.map((id) => ({ id, seen: 0 })))[0].version < oldTop.version) process.exit(1);
+  // After a rejection the saved list is known to be out of date, so then an older one is taken.
+  if (!acceptOlder && oldTop && ranked(helper, ids.map((id) => ({ id, seen: 0 })))[0].version < oldTop.version) {
+    process.exitCode = 1;
+    return;
+  }
   const known = new Map(old.map((e) => [e.id, e.seen]));
   const fresh = old.length ? ids.filter((id) => !known.has(id)) : [];
   writeRows(`models-${helper}`, ids.map((id) => [id, known.has(id) ? known.get(id) : (old.length ? now() : 0)]));
@@ -173,7 +180,9 @@ function brief() {
   const parts = HELPERS.map((h) => `${h} ${models(h)[0].base}`);
   const week = now() - 7 * 86400;
   const fresh = HELPERS.flatMap((h) => readCache(h).filter((e) => e.seen > week).map((e) => e.id));
-  console.log(parts.join(', ') + (fresh.length ? ` | new this week: ${fresh.join(', ')}` : ''));
+  const aside = readMarks().map((m) => `${m.model}${m.task === '*' ? '' : ` for ${m.task}`}`);
+  console.log(parts.join(', ') + (fresh.length ? ` | new this week: ${fresh.join(', ')}` : '') +
+    (aside.length ? ` | set aside after a failure, another is used: ${aside.join(', ')}` : ''));
 }
 
 function show() {
@@ -191,22 +200,51 @@ function show() {
   }
 }
 
-const [cmd, ...a] = process.argv.slice(2);
-if (cmd === 'update' && HELPERS.includes(a[0])) update(a[0]);
-else if (cmd === 'choose' && HELPERS.includes(a[0])) process.stdout.write(choose(a[0], a[1], Number(a[2]) || 0, a[3] || '').join('\x1f') + '\n');
-else if (cmd === 'mark') {
-  const [helper, task, model, budget, ...why] = a;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Swarm runs change the same files. A lock left by a killed run is taken over after 5 s.
+function locked(change) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const lock = file('models.lock');
+  let held = false;
+  for (let i = 0; i < 250 && !held; i++) {
+    try { fs.mkdirSync(lock); held = true; } catch { sleepMs(20); }
+  }
+  try { change(); } finally {
+    try { fs.rmdirSync(lock); } catch {}
+  }
+}
+
+function mark([helper, task, model, budget, ...why]) {
   const marks = readMarks().filter((m) => !(m.helper === helper && m.task === task && m.model === model));
   marks.push({ helper, task, model, budget: Number(budget) || 0, until: now() + MARK_TTL, why: why.join(' '), at: now() });
   writeMarks(marks);
-} else if (cmd === 'good') {
-  const [helper, task, model] = a;
-  writeRows('model-good', [...readRows('model-good').filter(([h, t]) => !(h === helper && t === task)), [helper, task, model]]);
+}
+
+function good([helper, task, model]) {
+  const rows = readRows('model-good');
+  const mine = rows.filter(([h, t]) => h === helper && t === task).map((r) => r[2]);
+  if (mine[mine.length - 1] !== model) {
+    // The last five that worked, latest at the end.
+    const keep = [...mine.filter((m) => m !== model), model].slice(-5);
+    writeRows('model-good', [...rows.filter(([h, t]) => !(h === helper && t === task)), ...keep.map((m) => [helper, task, m])]);
+  }
   // It worked, so it is no longer set aside for this task.
-  writeMarks(readMarks().filter((m) => !(m.helper === helper && m.task === task && m.model === model)));
-} else if (cmd === 'drop') {
-  writeRows(`models-${a[0]}`, readCache(a[0]).filter((e) => e.id !== a[1]).map((e) => [e.id, e.seen]));
-} else if (cmd === 'show') show();
+  const marks = readMarks();
+  const left = marks.filter((m) => !(m.helper === helper && m.task === task && m.model === model));
+  if (left.length !== marks.length) writeMarks(left);
+}
+
+const drop = ([helper, model]) =>
+  writeRows(`models-${helper}`, readCache(helper).filter((e) => e.id !== model).map((e) => [e.id, e.seen]));
+
+const [cmd, ...a] = process.argv.slice(2);
+if (cmd === 'update' && HELPERS.includes(a[0])) locked(() => update(a[0], a[1] === '--accept-older'));
+else if (cmd === 'choose' && HELPERS.includes(a[0])) process.stdout.write(choose(a[0], a[1], Number(a[2]) || 0, a[3] || '').join('\x1f') + '\n');
+else if (cmd === 'mark') locked(() => mark(a));
+else if (cmd === 'good') locked(() => good(a));
+else if (cmd === 'drop') locked(() => drop(a));
+else if (cmd === 'show') show();
 else if (cmd === 'brief') brief();
-else if (cmd === 'reset') writeMarks([]);
+else if (cmd === 'reset') locked(() => writeMarks([]));
 else { console.error('usage: helper-models.js update|choose|mark|good|drop|show|brief|reset'); process.exit(2); }

@@ -26,7 +26,7 @@ grep -qx -- "$model" "$FAKE/gemini-slow" 2> /dev/null && { sleep 60; exit 0; }
 mkdir "$FAKE/running.$$"; ls -d "$FAKE"/running.* | wc -l >> "$FAKE/parallel.log"
 sleep "$(cat "$FAKE/work-sleep" 2> /dev/null || echo 0)"
 rmdir "$FAKE/running.$$"
-case "$prompt" in *FAILME*) echo "Error: something broke" >&2; exit 1 ;; esac
+case "$prompt" in *FAILME*) echo "Error: something broke" >&2; exit 1 ;; *SLOWME*) sleep 4 ;; esac
 [ "$mode" = accept-edits ] && echo "written by gemini" > "made-by-gemini-$$.txt"
 printf '{"event":"result","result":{"status":"SUCCESS","response":"gemini answer from %s","finished_reason":"stop"}}\n' "$model"
 EOF
@@ -42,6 +42,9 @@ echo "grok $model" >> "$FAKE/calls.log"
 printf '%s' "$prompt" > "$FAKE/grok-prompt"; echo "$cwd" > "$FAKE/grok-cwd"
 grep -qx -- "$model" "$FAKE/grok-reject" 2> /dev/null && { echo "{\"type\":\"error\",\"message\":\"unknown model $model\"}"; exit 1; }
 grep -qx -- "$model" "$FAKE/grok-slow" 2> /dev/null && { sleep 60; exit 0; }
+mkdir "$FAKE/grunning.$$"; ls -d "$FAKE"/grunning.* | wc -l >> "$FAKE/grok-parallel.log"
+sleep "$(cat "$FAKE/grok-sleep" 2> /dev/null || echo 0)"
+rmdir "$FAKE/grunning.$$"
 echo "{\"type\":\"text\",\"data\":\"grok answer from $model\"}"
 EOF
 chmod +x "$T/stubs/agy" "$T/stubs/grok"
@@ -55,7 +58,7 @@ pass=0 fail=0
 ok() { if eval "$2"; then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1"; fail=$((fail+1)); fi; }
 models() { helper-models "$@"; }
 newest() { models --brief | grep -qF -- "$1"; }
-fresh_state() { rm -rf "$HELPER_STATE_DIR"; mkdir -p "$HELPER_STATE_DIR"; rm -f "$FAKE"/{calls.log,gemini-slow,gemini-reject,grok-slow,grok-reject,parallel.log,work-sleep,list-sleep}; }
+fresh_state() { rm -rf "$HELPER_STATE_DIR"; mkdir -p "$HELPER_STATE_DIR"; rm -f "$FAKE"/{calls.log,gemini-slow,gemini-reject,grok-slow,grok-reject,parallel.log,grok-parallel.log,work-sleep,grok-sleep,list-sleep}; }
 last_call() { tail -1 "$FAKE/calls.log"; }
 
 # --- picking ---
@@ -107,8 +110,29 @@ r=$(ask-grok --task review --timeout 9 "q" < /dev/null)
 ok "a longer time limit tries the newest again" '[[ $r == "[grok: grok-4.7]"* ]]'
 r=$(ask-grok --task review --timeout 4 "q" < /dev/null)
 ok "once it works it is back for good" '[[ $r == "[grok: grok-4.7]"* ]]'
+ok "the session line is quiet about nothing set aside for review" '! models --brief | grep -q "for review"'
+echo grok-4.7 > "$FAKE/grok-slow"
+r=$(ask-grok --task review --timeout 10 "q" < /dev/null)
+r=$(ask-grok --task review --timeout 4 "q" < /dev/null)
+ok "one success of the newest does not lose the older good model" '[[ $r == "[grok: grok-4.5]"* ]]'
+ok "the session line names what is set aside" 'models --brief | grep -q "set aside after a failure.*grok-4.7 for review"'
+
+printf '%s\n' gemini-4-neon-high gemini-4-hydrogen-high > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+echo gemini-4-neon-high > "$FAKE/gemini-slow"
+r=$(ask-gemini --task review --timeout 2 "q" < /dev/null); rc=$?
+ok "a silent gemini is set aside too" '[ $rc = 3 ] && grep -q "on gemini-4-neon-high; next review run uses gemini-4-hydrogen-high" <<< "$r"'
+rm -f "$FAKE/gemini-slow"
+
+# --- a whole family withdrawn ---
+printf '%s\n' gemini-5-neon-{low,high} > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+printf '%s\n' gemini-4-hydrogen-{low,high} > "$FAKE/gemini-models"; printf '%s\n' gemini-5-neon-{low,high} > "$FAKE/gemini-reject"
+r=$(ask-gemini --task review "q" < /dev/null)
+ok "a withdrawn newer version gives way in the same run" '[[ $r == "[gemini: agy gemini-4-hydrogen-high]"* ]]'
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do node "$BIN/helper-models.js" mark grok "t$i" grok-4.7 0 x & done; wait
+ok "parallel marks are all kept" '[ $(grep -c "^grok.t[0-9]" "$HELPER_STATE_DIR/model-marks") = 12 ]'
 
 # --- a model the CLI rejects ---
+fresh_state; printf '%s\n' grok-4.7 grok-4.6 grok-4.5 > "$FAKE/grok-models"; models --refresh > /dev/null 2>&1
 echo grok-4.7 > "$FAKE/grok-reject"
 r=$(ask-grok --task review "q" < /dev/null)
 ok "grok: rejected model, same run uses the next one" '[[ $r == "[grok: grok-4.6] (grok-4.7 was rejected"* ]]'
@@ -126,7 +150,8 @@ mkdir -p "$HELPER_STATE_DIR/sessions"; echo gemini > "$HELPER_STATE_DIR/sessions
 r=$(HARNESS_SESSION_ID=s1 ask-helper --task review "q" < /dev/null); ok "the session choice still wins" '[[ $r == "[gemini:"* ]]'
 
 # --- swarm ---
-fresh_state; models --refresh > /dev/null 2>&1; echo 3 > "$FAKE/work-sleep"
+fresh_state; printf '%s\n' gemini-4-hydrogen-{low,medium,high} > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+echo 3 > "$FAKE/work-sleep"; echo 3 > "$FAKE/grok-sleep"
 cat > "$T/jobs.json" <<'EOF'
 [ {"name":"one","task":"code","prompt":"write one\nsecond line"},
   {"name":"two","task":"code","size":"small","prompt":"write two"},
@@ -142,16 +167,30 @@ ok "swarm: at most 2 Gemini jobs at once, and they did run side by side" '[ "$(s
 ok "swarm: grok reviews the gemini code, not the skipped job" 'grep -q -- "-- review of one --" <<< "$r" && grep -q -- "-- review of two --" <<< "$r" && ! grep -q -- "review of three" <<< "$r"'
 ok "swarm: the review runs inside the worktree with the diff" 'grep -q "wt/repo-" "$FAKE/grok-cwd" && grep -q "written by gemini" "$FAKE/grok-prompt"'
 ok "swarm: web job is grok's" 'grep -A2 "== news" <<< "$r" | grep -q "\[grok"'
+ok "swarm: one Grok job at a time" '[ "$(sort -n "$FAKE/grok-parallel.log" | tail -1)" = 1 ] && [ $(wc -l < "$FAKE/grok-parallel.log") = 3 ]'
 ok "swarm: a good run keeps the write block on" 'grep -q " ok" "$HELPER_STATE_DIR/code-last"'
+r=$(ask-swarm --cwd "$repo" "$T/jobs.json" < /dev/null); rc=$?
+ok "swarm: an earlier branch of the same name is left alone" '[ $rc = 4 ] && grep -q "already exists" <<< "$r" && [ $(git -C "$repo" branch --list "helper/*" | wc -l) = 3 ]'
 for n in one two three; do ask-gemini --discard $n --cwd "$repo" > /dev/null 2>&1; done
-rm -f "$FAKE/work-sleep"
 
-echo '[{"name":"bad","task":"code","prompt":"FAILME"},{"name":"fine","task":"read","prompt":"q"}]' > "$T/jobs.json"
+echo 30 > "$FAKE/work-sleep"
+echo '[{"name":"long","task":"code","prompt":"q"}]' > "$T/long.json"
+ask-swarm --cwd "$repo" "$T/long.json" < /dev/null > "$T/stopped.txt" 2>&1 & swarm_pid=$!
+sleep 6; kill -TERM $swarm_pid; wait $swarm_pid 2> /dev/null
+ok "swarm: stopping it ends the helpers" '! ps -ef | grep -v grep | grep -q "$T/stubs/agy"'
+ok "swarm: stopping it leaves no worktree or branch" '[ -z "$(git -C "$repo" branch --list "helper/*")" ] && [ ! -e "$HOME/wt/repo-long" ]'
+rm -rf "$FAKE"/running.*
+rm -f "$FAKE/work-sleep" "$FAKE/grok-sleep"
+
+# The failing piece ends first and the good one last, so only ask-swarm's own record can say "fail".
+echo '[{"name":"bad","task":"code","prompt":"FAILME"},{"name":"good","task":"code","prompt":"SLOWME","review":false},{"name":"fine","task":"read","prompt":"q"}]' > "$T/jobs.json"
 printf 'grok %s quota\n' $(( $(date +%s) + 600 )) > "$HELPER_STATE_DIR/state"
 r=$(HARNESS_SESSION_ID=s2 ask-swarm --cwd "$repo" "$T/jobs.json" < /dev/null); rc=$?
 ok "swarm: a failed job is reported and the rest still answer" '[ $rc != 0 ] && grep -q "== bad (code):" <<< "$r" && grep -q "== fine (read): ok ==" <<< "$r"'
 ok "swarm: a failed code piece lifts the write block" 'grep -q " fail s2" "$HELPER_STATE_DIR/code-last"'
-ok "swarm: no worktree left behind by the failure" '[ -z "$(git -C "$repo" branch --list "helper/*")" ]'
+ok "swarm: no worktree left behind by the failure" '[ -z "$(git -C "$repo" branch --list "helper/bad")" ]'
+ask-gemini --discard good --cwd "$repo" > /dev/null 2>&1
+ok "swarm: an option without its value does not hang" 'timeout 5 ask-swarm --cwd > /dev/null; [ $? = 4 ]'
 rm -f "$HELPER_STATE_DIR/state"
 mkdir -p "$HELPER_STATE_DIR/sessions"; echo off > "$HELPER_STATE_DIR/sessions/s3"
 r=$(HARNESS_SESSION_ID=s3 ask-swarm --cwd "$repo" "$T/jobs.json" < /dev/null); ok "swarm: helpers off means no jobs" '[ $? = 3 ]'

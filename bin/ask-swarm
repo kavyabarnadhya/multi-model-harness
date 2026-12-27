@@ -12,17 +12,19 @@
 #   review   false: skip the second review of a code job (by default the other model reads the diff
 #            with the worktree open)
 # At most HARNESS_SWARM_GEMINI (2) Gemini and HARNESS_SWARM_GROK (1) Grok jobs run at once; the rest
-# wait their turn. A job whose helper is out falls back to the other one, as ask-helper does.
+# wait their turn. A job whose helper is out falls back to the other one, as ask-helper does (a helper
+# that runs out in the middle of a job can put one more job on the other than its limit).
 # Nothing is merged: review each branch, run the tests, then git merge --squash and --discard.
 # Exit: 0 all jobs answered; 3 some job found both helpers unavailable; 4 some job failed.
 
 LIBDIR=$(dirname "$(readlink -f "$0")")
 . "$LIBDIR/helper-lib.sh"
-usage() { sed -n '2,19p' "$LIBDIR/ask-swarm" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$LIBDIR/ask-swarm" | sed 's/^# \{0,1\}//'; }
 fail() { echo "HELPER_ERROR: swarm ($1)"; exit 4; }
 
 CWD=$PWD timeout="" jobs=""
 while [ $# -gt 0 ]; do
+  case "$1" in --cwd|--timeout) [ $# -ge 2 ] || fail "$1 needs a value" ;; esac
   case "$1" in
     --cwd)     CWD=$2; shift 2 ;;
     --timeout) timeout=$2; shift 2 ;;
@@ -83,23 +85,35 @@ list=$(node -e '
   console.log(rows.join("\n"));
 ' "$(cygpath -w "$out/jobs.json")" "$(cygpath -w "$out")") || fail "$list"
 
-NAME=() TASK_=() SIZE=() HELPER_=() WEB=() REVIEW=() DIR=() STATE=() PID=() RC=()
+NAME=() TASK_=() SIZE=() HELPER_=() WEB=() REVIEW=() DIR=() STATE=() PID=() RC=() SLOT=()
 while IFS=$'\x1f' read -r name task size helper web review; do
   NAME+=("$name") TASK_+=("$task") SIZE+=("$size") HELPER_+=("$helper") WEB+=("$web") REVIEW+=("$review")
-  DIR+=("$CWD") STATE+=(queued) PID+=("") RC+=("")
+  DIR+=("$CWD") STATE+=(queued) PID+=("") RC+=("") SLOT+=("")
 done <<< "$(tr -d '\r' <<< "$list")"
 njobs=${#NAME[@]}
 
 if printf '%s\n' "${TASK_[@]}" | grep -qx code; then
   git -C "$(cygpath -m "$CWD")" rev-parse -q --verify HEAD > /dev/null 2>&1 || fail "code jobs need a git repo with a commit (--cwd)"
+  # An earlier branch of the same name may hold unreviewed work, and stopping a swarm discards its own.
+  for (( i = 0; i < njobs; i++ )); do
+    [ "${TASK_[i]}" = code ] || continue
+    git -C "$(cygpath -m "$CWD")" show-ref --verify --quiet "refs/heads/helper/${NAME[i]}" \
+      && fail "branch helper/${NAME[i]} already exists: review it and --discard it, or rename the job"
+  done
 fi
 
+helper_out() { # remembered as out of quota, rate-limited or signed out
+  awk -v h="$1" -v now="$(date +%s)" '$1 == h && $2 > now { f = 1 } END { exit !f }' "$HELPER_STATE_FILE" 2> /dev/null
+}
+
 slot() { # which helper's limit job $1 counts against
-  local i=$1
-  if [ -n "${HELPER_[i]}" ]; then echo "${HELPER_[i]}"
-  elif [ "$pin" = grok ] || [ "$pin" = gemini ]; then echo "$pin"
-  elif [ "${TASK_[i]}" = review ] || [ -n "${WEB[i]}" ]; then echo grok
-  else echo gemini; fi
+  local i=$1 h
+  if [ -n "${HELPER_[i]}" ]; then h=${HELPER_[i]}
+  elif [ "$pin" = grok ] || [ "$pin" = gemini ]; then h=$pin
+  elif [ "${TASK_[i]}" = review ] || [ -n "${WEB[i]}" ]; then h=grok
+  else h=gemini; fi
+  if helper_out "$h"; then [ "$h" = grok ] && h=gemini || h=grok; fi
+  echo "$h"
 }
 
 launch() {
@@ -116,7 +130,7 @@ launch() {
     echo $? > "$out/${NAME[i]}.rc" ) &
   PID[i]=$!
   STATE[i]=running
-  echo "SWARM: started ${NAME[i]} (${TASK_[i]}, $(slot "$i"))"
+  echo "SWARM: started ${NAME[i]} (${TASK_[i]}, ${SLOT[i]})"
 }
 
 answered_by() { grep -m1 -E '^\[(gemini|grok)' "$1" | sed -E 's/^\[(gemini|grok).*/\1/'; }
@@ -137,7 +151,7 @@ queue_review() {
     git -C "$(cygpath -m "$wt")" diff --no-color --no-ext-diff "$base" HEAD 2> /dev/null | head -n 1500
   } > "$out/$name.prompt"
   NAME+=("$name") TASK_+=(review) SIZE+=("") HELPER_+=("$other") WEB+=("") REVIEW+=("") DIR+=("$wt")
-  STATE+=(queued) PID+=("") RC+=("")
+  STATE+=(queued) PID+=("") RC+=("") SLOT+=("")
 }
 
 finish() {
@@ -149,7 +163,26 @@ finish() {
   if [ "${TASK_[i]}" = code ] && [ -n "${REVIEW[i]}" ] && [ "${RC[i]}" = 0 ]; then queue_review "$i"; fi
 }
 
-trap 'for p in "${PID[@]}"; do [ -n "$p" ] && kill "$p" 2> /dev/null; done; exit 4' INT TERM
+# A process and everything under it. timeout puts its child in a group of its own, so a group kill
+# would miss the helper CLI; walk the parent ids instead (same columns in Git Bash and Linux ps -ef).
+tree() { local c; for c in $(ps -ef 2> /dev/null | awk -v p="$1" '$3 == p { print $2 }'); do tree "$c"; done; echo "$1"; }
+
+stop_all() {
+  local i pids=()
+  trap '' INT TERM HUP
+  echo "SWARM: stopped; ending the running jobs and discarding their unfinished branches"
+  for i in "${!NAME[@]}"; do
+    [ "${STATE[i]}" = running ] && pids+=($(tree "${PID[i]}"))
+  done
+  [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2> /dev/null
+  sleep 2
+  for i in "${!NAME[@]}"; do
+    [ "${STATE[i]}" = running ] && [ "${TASK_[i]}" = code ] \
+      && "$LIBDIR/ask-gemini" --discard "${NAME[i]}" --cwd "$CWD" > /dev/null 2>&1
+  done
+  exit 4
+}
+trap stop_all INT TERM HUP
 echo "SWARM: $njobs job(s), at most $CAP_GEMINI Gemini and $CAP_GROK Grok at once. Results in $(cygpath -w "$out")"
 while :; do
   busy_gemini=0 busy_grok=0 left=0
@@ -158,7 +191,7 @@ while :; do
     if [ -f "$out/${NAME[i]}.rc" ] || ! kill -0 "${PID[i]}" 2> /dev/null; then
       wait "${PID[i]}" 2> /dev/null
       finish "$i"
-    elif [ "$(slot "$i")" = grok ]; then busy_grok=$((busy_grok + 1))
+    elif [ "${SLOT[i]}" = grok ]; then busy_grok=$((busy_grok + 1))
     else busy_gemini=$((busy_gemini + 1))
     fi
   done
@@ -166,7 +199,8 @@ while :; do
     case "${STATE[i]}" in
       queued)
         left=1
-        if [ "$(slot "$i")" = grok ]; then
+        SLOT[i]=$(slot "$i")
+        if [ "${SLOT[i]}" = grok ]; then
           [ "$busy_grok" -lt "$CAP_GROK" ] && { launch "$i"; busy_grok=$((busy_grok + 1)); }
         else
           [ "$busy_gemini" -lt "$CAP_GEMINI" ] && { launch "$i"; busy_gemini=$((busy_gemini + 1)); }
