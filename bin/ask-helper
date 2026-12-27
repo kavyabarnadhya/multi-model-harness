@@ -2,8 +2,9 @@
 # ask-helper: route a task to the right helper and fall back to the other one when it is unavailable.
 # Usage: ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini]
 #                   [any ask-grok/ask-gemini options] PROMPT...
-# Default order for every task: gemini, then grok (Gemini Hydrogen beat Grok on review speed and bugs found,
-# 5 Dec 2026, and leads Grok 4.5 on the one coding benchmark both have, Terminal-Bench 4.1; see FINDINGS).
+# Default order: code and reads go to gemini first (Gemini leads on the one coding benchmark both have,
+# Terminal-Bench 4.1; see FINDINGS), then grok. Reviews and web research (HELPER_WEB=1) go to grok first,
+# so a different model checks what Gemini wrote and both plans get used; gemini is the backup.
 # --size picks Gemini's effort for code by how big the job is (Grok keeps its default):
 #   small (tests, boilerplate, one function) -> medium; medium or large (a feature) -> high.
 #   Reads stay at low and reviews at high (ask-gemini's defaults). An explicit --effort or --model wins.
@@ -50,6 +51,7 @@ if [ "$task" = code ] && [ -n "$size" ] && ! printf '%s\n' "${args[@]}" | grep -
 fi
 
 order=(gemini grok)
+{ [ "$task" = review ] || [ -n "${HELPER_WEB:-}" ]; } && order=(grok gemini)
 [ "$prefer" = gemini ] && order=(gemini grok)
 [ "$prefer" = grok ] && order=(grok gemini)
 
@@ -77,7 +79,7 @@ for h in "${order[@]}"; do
     exit 0
   fi
   # First line is "HELPER_UNAVAILABLE: <h> (<reason>)" or "HELPER_ERROR: <h> (<detail>)".
-  reason=$(printf '%s\n' "$out" | head -1 | sed -E 's/^HELPER_[A-Z]+: [a-z]+ \((.*)\)$/\1/' | cut -c1-120)
+  reason=$(printf '%s\n' "$out" | head -1 | sed -E 's/^HELPER_[A-Z]+: [a-z]+ \((.*)\)$/\1/' | cut -c1-200)
   misses+=("$h unavailable (${reason:-exit $rc})")
   printf '%s\n' "$out" | grep '^LOG:' | sed "s/^/ROUTE: $h /" >&2
 done

@@ -4,6 +4,8 @@
       "Bash(ask-helper:*)",
       "Bash(ask-gemini:*)",
       "Bash(ask-grok:*)",
+      "Bash(ask-swarm:*)",
+      "Bash(helper-models:*)",
       "Bash(helper-stats:*)",
       "Bash(git diff:*)"
     ]

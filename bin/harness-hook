@@ -231,9 +231,9 @@ session_set() {
   mkdir -p "$SESSIONS_DIR"
   case "$CMD" in
     auto) rm -f "$SESSIONS_DIR/$SESSION_ID"
-          echo "The user set this session's helpers back to auto (gemini first, grok backup). Confirm in one line." ;;
+          echo "The user set this session's helpers back to auto (gemini first for code and reads, grok first for reviews and web research). Confirm in one line." ;;
     claude) echo claude > "$SESSIONS_DIR/$SESSION_ID"
-          echo "The user lifted the write block for this session: you may write code yourself, at any size. Helpers still read, review and take work you hand them (gemini first, grok backup). \"helpers: auto\" turns the block back on. Confirm in one line." ;;
+          echo "The user lifted the write block for this session: you may write code yourself, at any size. Helpers still read, review and take work you hand them. \"helpers: auto\" turns the block back on. Confirm in one line." ;;
     off)  echo off > "$SESSIONS_DIR/$SESSION_ID"
           echo "The user turned helpers off for this session: don't call ask-helper, ask-gemini or ask-grok, and there are no automatic reviews until they type \"helpers: auto\". Confirm in one line." ;;
     grok|gemini)
@@ -371,7 +371,7 @@ pre_write() {
   log "repo=$name file=$rel new=$new moved=$moved result=blocked"
   deny "Write block (harness, level max): this edit adds $new new lines of code to $rel, and a helper can write it first. Hand it over instead:
 1. Commit your own work (the helper starts from the last commit).
-2. ask-helper --task code --size small|medium|large --worktree <short-name> --cwd $TOP \"<clear spec: files, functions, behaviour, tests>\"
+2. ask-helper --task code --size small|medium|large --worktree <short-name> --cwd $TOP \"<clear spec: files, functions, behaviour, tests>\" (two or more independent pieces: one ask-swarm call)
    (small: tests, boilerplate, one function. medium: a feature over a few files. large: a bigger feature.)
 3. Review git diff HEAD...helper/<short-name>, run the tests, then git merge --squash it and say which helper wrote it, or --discard it.
 The block lifts by itself when that helper run fails, times out or makes no changes, when both helpers are out, after a text-mode answer you are applying, and when the user types \"helpers: claude\". Edits under $BLOCK_MIN_LINES new lines, docs, config, generated files and moved code are never blocked. Don't split one big change into small edits to get past this."
@@ -395,15 +395,22 @@ session_start() {
   [ -d "$SESSIONS_DIR" ] && find "$SESSIONS_DIR" -type f -mtime +14 -delete 2> /dev/null
   session_load
   log "level=$lvl repo=${TOP:+$(basename "$TOP")}${PREF:+ session=$PREF}"
+  # Reads the saved lists only; an old one is read again in the background.
+  local picks=""
+  command -v helper-models > /dev/null && picks=$(helper-models --brief 2> /dev/null)
   cat << EOF
 Helper harness is on (hooks installed by harness-install-hooks; rules in ~/.claude/CLAUDE.md, "Helper models").
 - Delegation level for this session: $lvl. Follow that level's row of the table; the user's words at task start win.
-- Helpers now: $(helper_status).${stats:+ Usage, $stats.}
-- Reviews are automatic: when you end a turn with $MIN_LINES+ changed lines since the last review, a Stop hook sends the diff to a helper and gives you the result. Don't run your own end-of-turn review; act on the hook's.
+- Helpers now: $(helper_status).${stats:+ Usage, $stats.}${picks:+
+- Models (always the newest each CLI offers): $picks.}
+- Reviews are automatic: when you end a turn with $MIN_LINES+ changed lines since the last review, a Stop hook sends the diff to a helper (grok first) and gives you the result. Don't run your own end-of-turn review; act on the hook's.
 - Helpers for this session: $(session_desc). The user changes it by typing "helpers: grok", "helpers: gemini" (optionally with an effort or model id), "helpers: claude" (lift the write block), "helpers: auto" or "helpers: off".
 EOF
   if [ "$lvl" = max ] && [ "$PREF" != claude ] && [ "$PREF" != off ]; then
     echo "- Write block is on: one edit that adds $BLOCK_MIN_LINES+ new lines of code is refused while a helper is up. Hand such code to a helper first: ask-helper --task code --size small|medium|large --worktree NAME --cwd REPO \"<clear spec>\"."
+  fi
+  if [ "$PREF" != off ]; then
+    echo "- Work as a swarm: split a task into independent pieces and run them at the same time. Helper pieces go in one ask-swarm call (Gemini writes, Grok reviews and researches); give reading and chores to your own Haiku sub-agents, at most 3 at once. You plan, review each branch, merge and test."
   fi
   [ -n "$handoff" ] && echo "$handoff"
   return 0
@@ -419,7 +426,7 @@ prompt() {
   fi
   session_load
   [ -n "$note" ] && echo "$note"
-  echo "[helpers] level $lvl | session: $(session_desc) | $(helper_status) | hand off per ~/.claude/CLAUDE.md"
+  echo "[helpers] level $lvl | session: $(session_desc) | $(helper_status) | swarm independent pieces (ask-swarm) | hand off per ~/.claude/CLAUDE.md"
 }
 
 stop() {

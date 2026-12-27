@@ -2,14 +2,42 @@
 
 You (Claude Code) are the lead and the strongest model here: you plan, design the architecture, keep the hard parts and verify everything. Two helper CLIs write most of the code and take support work off you, so Claude quota lasts and the helpers' plans get used first. Use them only through these wrappers, from the Bash tool:
 
-- `ask-gemini`: Antigravity CLI (agy) on Google AI Pro. Gemini 4 Hydrogen (`gemini-4-hydrogen-<effort>`): low for read, high for review and code.
-- `ask-grok`: Grok Build on the X Plus plan. Its weekly pool is shared with Grok chat, Imagine and Cursor.
+- `ask-gemini`: Antigravity CLI (agy) on Google AI Pro. The newest Gemini `agy models` offers: low effort for read, high for review and code.
+- `ask-grok`: Grok Build on the X Plus plan. The newest Grok `grok models` offers. Its weekly pool is shared with Grok chat, Imagine and Cursor.
 
-- `ask-helper`: router. Picks the helper for the task (Gemini first for every task, Grok as backup), falls back to the other one, and prints a `ROUTE:` line when it did. Prefer it to calling a helper directly.
+- `ask-helper`: router. Picks the helper for the task (Gemini first for code and reads, Grok first for reviews and web research), falls back to the other one, and prints a `ROUTE:` line when it did. Prefer it to calling a helper directly.
+- `ask-swarm`: runs several independent helper jobs at the same time (see "Swarm").
+- `helper-models`: the models in use now and the ones on offer. Never pin an older model yourself: leave `--model` out unless the user names one. A model that times out or is rejected is set aside for 24 h, and the first output line says which one was used and why; pass that on to the user in one line.
+
+## Swarm (the default way of working)
+Unless the user says otherwise, split a task into pieces that don't depend on each other and run them at the same time.
+
+| Who | Does |
+|---|---|
+| Opus (plan mode, or the `opus-advisor` sub-agent) | Brainstorming, planning, design advice |
+| Sonnet (you, day to day) | Coding judgement, merging, tests, final checks |
+| Haiku (`Explore` and `chores` sub-agents) | Reading, searching, summaries, small writing and file chores |
+| Gemini | Most of the code |
+| Grok | Second review of Gemini's code with the repo open; web research |
+
+1. Plan the pieces first. Two pieces that edit the same files are one piece.
+2. Commit your own work, then put all helper pieces in one call:
+   ```
+   ask-swarm --cwd <repo> - <<'JSON'
+   [ {"name":"parser","task":"code","size":"medium","prompt":"<clear spec>"},
+     {"name":"cli-tests","task":"code","size":"small","prompt":"<clear spec>"},
+     {"name":"api-research","task":"read","web":true,"prompt":"<question>"} ]
+   JSON
+   ```
+   It runs at most 2 Gemini and 1 Grok jobs at once, and Grok reviews each code branch. Run it in the background when you have other work.
+3. Start your own sub-agents for reading and chores alongside it, at most 3 at once.
+4. Review each branch and its review, `git merge --squash` one at a time, run the tests after each, and `--discard` every worktree.
+
+Don't swarm a small or strictly step-by-step task: each extra agent uses quota.
 
 Usage: `ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini] [--cwd DIR] [--timeout SECONDS] [--model ID] "prompt"` (the same options, except `--size`, work on `ask-grok` / `ask-gemini`).
 Pipe content in: `git diff | ask-helper --task review "Review this diff"`.
-Helpers are read-only unless you use worktree mode (below): they reply with text (including code), and you apply any changes. The first output line names the helper and model. Gemini takes about 20 s at low effort and 1-2 min for a few hundred lines at high; Grok (grok-4.5) takes 10 s for tiny jobs and 2-6 min for a few hundred lines, so run helper calls in the background when you have other work to do.
+Helpers are read-only unless you use worktree mode (below): they reply with text (including code), and you apply any changes. The first output line names the helper and model. Gemini takes about 20 s at low effort and 1-2 min for a few hundred lines at high; Grok takes 10 s for tiny jobs and several minutes for a few hundred lines, so run helper calls in the background when you have other work to do.
 - Piped content without `--cwd` is answered from the content alone (fast). Add `--cwd <repo>` only when the helper needs repo context; it then explores the repo and takes longer.
 - Helpers can't run shell commands. Never ask them to run tests, installs or scripts; you run the tests afterwards.
 - Web research: prefix `HELPER_WEB=1` (read-only runs only) to allow live web search. Grok gets web search + page fetch; Gemini (agy) gets search results only (no page-reading tool). Off by default; use it for research tasks, never for reviews of private code.
@@ -24,7 +52,7 @@ Helpers are read-only unless you use worktree mode (below): they reply with text
   - Test-failure triage (`--task read`): pipe failing test output (and the relevant code) in, ask for the likely cause. You write the fix.
   - Prose drafts (`--task read`, Gemini): README sections, PR descriptions, changelogs, docs. You edit before using.
   - Code (`--task code`): any well-specified code at level max (the default); first drafts of tests and boilerplate at level conserve; or when the user asks ("use Grok for this").
-  - Second opinion on tricky code: `--task review --prefer grok`, so a different model family checks what Gemini wrote.
+  - Second opinion on tricky code: `--task review` (Grok first), so a different model family checks what Gemini wrote.
 
 ## Delegation level (set automatically)
 Hooks installed by `harness-install-hooks` run in every local session, so you never need to check usage or helper status yourself:
@@ -41,11 +69,12 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 
 - A helper that is out moves its work to the other one (`ask-helper` does this); with both out, do the work yourself.
 - The user's words at task start win: "no helpers", "use Grok", "helpers: max" (or normal / conserve).
-- **Per-session helper choice:** a line "helpers: grok", "helpers: gemini" (optionally with an effort such as `xhigh` or a model id), "helpers: claude" (lifts the write block, for urgent fixes), "helpers: off" or "helpers: auto" is saved by the prompt hook for this session only, and the reminder line shows it (`session: grok first (grok-4.7), gemini backup`). `ask-helper` and the automatic review apply it by themselves, so call `ask-helper` without `--prefer`, `--model` or `--effort` unless the user asks for something else for one task. With `session: helpers off`, call no helper; `ask-helper` exits 3 anyway. Confirm a change in one line.
+- **Per-session helper choice:** a line "helpers: grok", "helpers: gemini" (optionally with an effort such as `xhigh` or a model id), "helpers: claude" (lifts the write block, for urgent fixes), "helpers: off" or "helpers: auto" is saved by the prompt hook for this session only, and the reminder line shows it (`session: grok first (grok-4.7), gemini backup`). `ask-helper`, `ask-swarm` and the automatic review apply it by themselves, so call `ask-helper` without `--prefer`, `--model` or `--effort` unless the user asks for something else for one task. With `session: helpers off`, call no helper; `ask-helper` exits 3 anyway. Confirm a change in one line.
 - When the user asks how usage is going, run `helper-stats` (full table) and include your plan limits.
 
 ## Write block and task size (level max)
 - A PreToolUse hook refuses your Write, Edit or MultiEdit when it adds 40+ new lines to a code file. When that happens, don't retry the edit or split it into small edits to get under the limit: write a clear spec and send it with `ask-helper --task code --size <size> --worktree <short-name> --cwd <repo> "<spec>"`, then review and merge as in "Helper code in a worktree".
+- Several independent pieces go in one `ask-swarm` call rather than one after another.
 - Pick the size by the work, not by your guess at the helper: **small** (one function, a test file, boilerplate, under ~100 lines) gives Gemini medium effort; **medium** (a feature across 2-5 files) and **large** (a module, a refactor, a hard algorithm) give Gemini high. For large work, split it into a few specs and keep the hard core for yourself if the spec would be longer than the code.
 - The block lifts by itself when both helpers are out, or when your last `--task code` call in this session failed, timed out, made no changes or answered in text; then write the code yourself and tell the user in one line which helper failed.
 - It never counts docs, config, generated files or code you moved, so don't route those to a helper.
@@ -53,7 +82,9 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 - Fallback order for code: Gemini, then Grok, then you. `ask-helper` does the first two steps.
 
 ## Your own sub-agents
-- When you start sub-agents (the Agent tool) for searches, file surveys or mechanical edits, give them a cheaper Claude model (Haiku or Sonnet). Keep Opus for planning, tricky bugs and the final check.
+- Searches and file surveys go to `Explore` (Haiku), chores to `chores` (Haiku), a design question to `opus-advisor` (Opus). These are in `~/.claude/agents/`.
+- Any other sub-agent gets an explicit cheaper model (Haiku or Sonnet). Keep Opus for planning, tricky bugs and the final check.
+- At most 3 sub-agents at once: they all draw on the same Claude plan.
 
 ## Automatic review (Stop hook)
 - When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff, plus the full current text of each changed file as context (about 4,000 lines at most), to `ask-helper --task review` and hands you the result before you can finish. The reviewer is told to report only bugs in, or caused by, the changed lines.

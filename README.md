@@ -21,8 +21,12 @@ you ──► Claude Code ──┬─► ask-grok   ──► grok -p ...  (X /
 | Job | Default | Backup | Both unavailable |
 |---|---|---|---|
 | Reading and exploring: repo surveys, logs, docs, test-failure triage, prose drafts | Gemini | Grok | Claude does it |
-| Code review / second opinion | Gemini Hydrogen (labelled as such) | Grok | Claude reviews itself |
+| Code review / second opinion, web research | Grok | Gemini | Claude does it |
 | Writing code (any well-specified code at the default level max) | Gemini | Grok | Claude writes it |
+
+**Always the newest models.** Both wrappers use the newest model their CLI lists and pick up new ones by themselves. See [Models](#models).
+
+**It works as a swarm.** Claude splits a task into independent pieces and runs them at the same time. See [The swarm](#the-swarm).
 
 **It runs on its own.** `harness-install-hooks` adds four Claude Code hooks to `~/.claude/settings.json`, so every local session uses the helpers without being asked:
 - **Session start:** Claude gets the delegation level, which helpers are up and last week's usage split, and is told to read `HANDOFF.md` if the repo has one.
@@ -49,8 +53,27 @@ At level max, the PreToolUse hook refuses Claude's own Write, Edit or MultiEdit 
 
 Tune it with `HARNESS_BLOCK_MIN_LINES` (default 40) and `HARNESS_BLOCK_GRACE` (seconds, default 1800). Every decision goes to `hooks.log`.
 
+### Models
+Nothing is pinned. `helper-models` keeps the lists `agy models` and `grok models` last gave (read again in the background when older than 6 h) and the wrappers take the newest: highest version first (a name without a number counts as the highest listed); within a Gemini version, a family it doesn't know yet, then helium, neon, carbon, hydrogen, argon; within a Grok version, the plain id before `-fast` variants. A model that times out or is rejected is set aside for 24 h, the last one that worked is used, and the first output line says so.
+
+```
+helper-models             what would be used now, and what the CLIs offer
+helper-models --refresh   read both lists now
+helper-models --reset     try set-aside models again
+```
+
+### The swarm
+`ask-swarm --cwd REPO jobs.json` runs independent jobs side by side, at most 2 Gemini and 1 Grok at once:
+
+```json
+[ {"name": "parser", "task": "code", "size": "medium", "prompt": "..."},
+  {"name": "research", "task": "read", "web": true, "prompt": "..."} ]
+```
+
+Each code job gets its own worktree and branch `helper/NAME`, then the other model reviews the diff with that worktree open. Nothing is merged: Claude reviews, merges one branch at a time and tests. On the Claude side, `templates/agents/` gives sub-agents for reading and chores (Haiku) and for design advice (Opus).
+
 ### Effort by task size
-`ask-helper --task code --size small|medium|large` picks Gemini's effort: small → `gemini-4-hydrogen-medium`, medium and large → `-high`. Grok runs `grok-4.5` for all sizes. An explicit `--effort` or `--model`, or a session pin, wins. Claude keeps the hard parts (design, tricky core logic, final checks); `templates/CLAUDE.md` tells it to use cheaper Claude models (Haiku or Sonnet) for its own sub-agents doing searches and mechanical edits.
+`ask-helper --task code --size small|medium|large` picks Gemini's effort: small → medium, medium and large → high. An explicit `--effort` or `--model`, or a session pin, wins. Claude keeps the hard parts (design, tricky core logic, final checks); `templates/CLAUDE.md` tells it to use cheaper Claude models (Haiku or Sonnet) for its own sub-agents doing searches and mechanical edits.
 
 `helper-stats` shows runs and tokens for all three (Claude from its local transcripts, the helpers from a usage ledger) so you can see whether the shift is happening. `ask-helper` routes each task to the right helper and falls back automatically.
 
@@ -88,7 +111,7 @@ Either helper is optional. If you only have one, the fallback rules still work.
    ask-gemini --task read "In one sentence, what is in this folder?"
    git diff | ask-grok --task review "Review this diff. Max 3 bullet points."
    ```
-4. **Teach Claude the rules.** Copy [templates/CLAUDE.md](templates/CLAUDE.md) into `~/.claude/CLAUDE.md`, or append it to your existing file. Edit the job table to suit you.
+4. **Teach Claude the rules.** Copy [templates/CLAUDE.md](templates/CLAUDE.md) into `~/.claude/CLAUDE.md`, or append it to your existing file. Edit the job table to suit you. Copy the sub-agents with `mkdir -p ~/.claude/agents && cp -n templates/agents/*.md ~/.claude/agents/`, and run `helper-models --refresh` once.
 5. **Stop the permission prompts.** Merge [templates/settings-allow.json](templates/settings-allow.json) into `permissions.allow` in `~/.claude/settings.json`.
 6. **Turn on the hooks** so every session delegates without being asked:
    ```bash
@@ -105,6 +128,8 @@ New Claude Code sessions pick up the rules. Override them per repo in that repo'
 ask-helper --task review|read|code [--size small|medium|large] [--prefer grok|gemini] [any ask-<helper> option] PROMPT...
                                              (routes to a helper, falls back to the other, prints ROUTE:)
 helper-stats [--days N] [--brief] [--json]   (runs and tokens for Claude, Grok and Gemini; default 7 days)
+helper-models [--refresh|--reset|--brief]    (the models in use and on offer)
+ask-swarm [--cwd REPO] [--timeout SECONDS] JOBS.json|-
 ask-<helper> [--task review|read|code] [--cwd DIR] [--timeout SECONDS] [--model ID] PROMPT...
 ask-<helper> --task code --worktree NAME [--cwd REPO] PROMPT...
 ask-<helper> --list-worktrees | --discard NAME   [--cwd REPO]
@@ -116,8 +141,8 @@ harness-hook session-start|prompt|pre-write|stop  (called by Claude Code, hook J
 
 - Piped input is appended to the prompt.
 - Prompts over 24 KB go through a file, because Windows caps command lines near 32 K characters.
-- The first output line names the helper and model, e.g. `[grok: grok-4.5]`.
-- Default models: `grok-4.5` for every task, and `gemini-4-hydrogen-low` for read, `gemini-4-hydrogen-high` for review and code (see [findings](docs/FINDINGS.md#update-5-dec-2026-gemini-4-hydrogen-replaces-flash-gemini-leads-every-task)). Override with `--model` or `--effort`. If agy rejects the default Gemini model and no `--model` was given, `ask-gemini` retries once with the closest model `agy models` offers and says so on its first line.
+- The first output line names the helper and model, e.g. `[grok: grok-4.7]`.
+- Models are the newest on offer (see [Models](#models)); effort is low for Gemini reads and high for review and code. Override with `--model` or `--effort`.
 - Every run keeps a log in `~/.cache/ask-helpers/runs/`, and a failure prints `LOG: <folder>`. A Grok run that streams nothing for 180 s is stopped as stuck. Run `agy models` and `grok models` to see what your plan offers.
 
 ### Choosing the helper for one session
@@ -130,7 +155,7 @@ Type a line on its own in any message of a local session (start or middle):
 | `helpers: grok grok-4.7`, `helpers: gemini gemini-4-hydrogen-medium` | Same, with that model for the chosen helper |
 | `helpers: claude` | Helpers as usual, but no write block: Claude may write code itself (for urgent fixes) |
 | `helpers: off` | No helper calls, no automatic reviews and no write block |
-| `helpers: auto` | Back to the default (Gemini first, Grok backup) |
+| `helpers: auto` | Back to the default order above |
 
 - The UserPromptSubmit hook saves it in `~/.cache/ask-helpers/sessions/<session id>` (removed after 14 days) and shows it on every reminder line: `[helpers] level max | session: grok first (grok-4.7), gemini backup | ...`.
 - The session-start hook puts `HARNESS_SESSION_ID` in the environment of the session's Bash commands, so `ask-helper` follows the choice without extra flags; the Stop hook passes it to the automatic review.
@@ -158,7 +183,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 17 December 2026** (write block, max default and `--size` tiers: `helper-smoke` all pass on the PC with real Gemini and Grok, 41 checks in `tests/write-block-test.sh` pass on the PC; `HELPER_WEB` added. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.341, agy 1.5.24 (not re-read on 17 Dec) and grok 1.0.70. Default models gemini-4-hydrogen (low/high) and grok-4.5.
+**Last verified: 27 December 2026** (newest-model picking and `ask-swarm`). On the PC with the real helpers (Windows 11, Git Bash in `C:\Git`, Claude Code 2.1.341, agy 1.6.4, grok 1.0.70): `helper-smoke` 18/18. All 60 checks in `tests/models-swarm-test.sh` pass there too (two were rewritten after failing on the PC's speed and path style). In the cloud with stand-in CLIs (Claude Code 2.1.358): all 60 checks and the 41 in `tests/write-block-test.sh` pass. Before that, 17 December 2026 on the PC (write block, max default, `--size` tiers, `HELPER_WEB`); per-session helper choice 6 December 2026 (cloud) and 5 December 2026 (PC).
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
