@@ -87,6 +87,10 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 - Any other sub-agent gets an explicit cheaper model (Haiku or Sonnet). Keep Opus for planning, tricky bugs and the final check.
 - At most 3 sub-agents at once: they all draw on the same Claude plan.
 
+## Saving Claude usage
+- One session per piece of work: when the user starts something unrelated, suggest a fresh session, since a long one rereads all its context on every reply.
+- While waiting, don't poll: no sleep loops or repeated status checks. Check a job once, when it finishes, and don't reply to routine background-task notices.
+
 ## Automatic review (Stop hook)
 - When you end a turn and the repo has 50+ changed lines since the last review (committed or not, new files included; lockfiles, `.env` and secret-looking files are never sent), the hook sends the diff, plus the full current text of each changed file as context (about 4,000 lines at most), to `ask-helper --task review` and hands you the result before you can finish. The reviewer is told to report only bugs in, or caused by, the changed lines.
 - If your reply ends with a question to the user (last line ends with "?"), the review waits for your next real finish, so the user gets your question without delay.
