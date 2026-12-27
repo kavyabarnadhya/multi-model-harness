@@ -87,6 +87,20 @@ r=$(ask-grok --task read --model grok-4.5 "q" < /dev/null); ok "--model still wi
 printf '%s\n' gemini-3.8-flash-high > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
 ok "a short, older list does not replace the saved one" 'newest "gemini gemini-4.5-hydrogen"'
 
+# --- names without a version number (agy 1.6.4's real list, 27 Dec 2026) ---
+fresh_state; printf '%s\n' gemini-4-hydrogen-{low,medium,high,xhigh} > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+printf '%s\n' gemini-helium-{high,xhigh,medium,low} gemini-4-hydrogen-{high,xhigh,medium,low} > "$FAKE/gemini-models"
+new=$(models --refresh 2>&1)
+ok "an unnumbered new family is announced" 'grep -q "gemini-helium-high" <<< "$new"'
+ok "an unnumbered new family beats the numbered older one" 'newest "gemini gemini-helium,"'
+r=$(ask-gemini --task review "q" < /dev/null); ok "review uses helium at high effort" '[[ $r == "[gemini: agy gemini-helium-high]"* ]]'
+printf '%s\n' gemini-4-neon-high >> "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+ok "helium is later than neon" 'newest "gemini gemini-helium,"'
+printf '%s\n' gemini-4.5-neon-high >> "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+ok "an unnumbered name counts as the newest version listed, not older" 'newest "gemini gemini-helium,"'
+printf '%s\n' gemini-xenon-high gemini-helium-high > "$FAKE/gemini-models"; models --refresh > /dev/null 2>&1
+ok "a list with no numbers at all replaces a numbered one" 'newest "gemini gemini-xenon,"'
+
 # --- background refresh never waits ---
 fresh_state; printf '%s\n' gemini-4-neon-high > "$FAKE/gemini-models"; echo 5 > "$FAKE/list-sleep"
 s=$(date +%s); r=$(ask-gemini --task review "q" < /dev/null); t=$(( $(date +%s) - s ))

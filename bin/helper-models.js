@@ -24,8 +24,8 @@ const SEED = {
   grok: ['grok-4.7', 'grok-4.5'],
 };
 // Gemini families of one version, best first. Names say nothing about age, so this is the one list to
-// maintain: newest and strongest coder first. A family that isn't listed is taken to be newer.
-const GEMINI_RANK = (process.env.HARNESS_GEMINI_RANK || 'neon carbon hydrogen argon').split(/\s+/);
+// maintain: latest release first. A family that isn't listed is taken to be newer.
+const GEMINI_RANK = (process.env.HARNESS_GEMINI_RANK || 'helium neon carbon hydrogen argon').split(/\s+/);
 
 const file = (name) => path.join(STATE_DIR, name);
 const now = () => Math.floor(Date.now() / 1000);
@@ -55,7 +55,8 @@ function describe(helper, id) {
   const m = /^gemini(?:-(\d+(?:\.\d+)?))?-([a-z][a-z0-9]*(?:-[a-z0-9]+)*?)(?:-(low|medium|high|xhigh))?$/.exec(id);
   if (!m || /orchestrator|image|tts|embedding|live|audio|vision/.test(m[2])) return null;
   const effort = m[3] || '';
-  return { base: effort ? id.slice(0, -effort.length - 1) : id, effort, version: m[1] ? parseFloat(m[1]) : 0, family: m[2] };
+  // agy 1.6 lists new families with no number (gemini-helium-high): version null, settled per list.
+  return { base: effort ? id.slice(0, -effort.length - 1) : id, effort, version: m[1] ? parseFloat(m[1]) : null, family: m[2] };
 }
 
 function parseList(helper, text) {
@@ -67,7 +68,13 @@ function readCache(helper) {
   return readRows(`models-${helper}`).map(([id, seen]) => ({ id, seen: Number(seen) || 0 }));
 }
 
-// Models best first; for Gemini one entry per family, holding its effort variants.
+// The highest version number in a list; 0 when no id carries one.
+function topVersion(helper, ids) {
+  return Math.max(0, ...ids.map((id) => describe(helper, id)?.version || 0));
+}
+
+// Models best first; for Gemini one entry per family, holding its effort variants. An id without a
+// version number counts as the list's newest version, so its family decides.
 function ranked(helper, entries) {
   const bases = new Map();
   for (const { id, seen } of entries) {
@@ -78,6 +85,8 @@ function ranked(helper, entries) {
     b.seen = Math.max(b.seen, seen);
     bases.set(d.base, b);
   }
+  const top = topVersion(helper, entries.map((e) => e.id));
+  for (const b of bases.values()) b.version = b.version ?? top;
   const tier = (b) => (/(^|-)(flash|lite|nano|mini|tiny)(-|$)/.test(b.family || '') ? 1 : 0);
   const rank = (b) => GEMINI_RANK.indexOf(b.family); // -1 (not listed) sorts first
   return [...bases.values()].sort((a, b) =>
@@ -163,10 +172,11 @@ function update(helper, acceptOlder) {
     return;
   }
   const old = readCache(helper);
-  const oldTop = ranked(helper, old)[0];
   // agy has been seen to answer with a short built-in list; an older set must not replace a newer one.
+  // A list with unnumbered names is a new naming, not an older set.
+  const unnumbered = ids.some((id) => describe(helper, id).version === null);
   // After a rejection the saved list is known to be out of date, so then an older one is taken.
-  if (!acceptOlder && oldTop && ranked(helper, ids.map((id) => ({ id, seen: 0 })))[0].version < oldTop.version) {
+  if (!acceptOlder && !unnumbered && topVersion(helper, ids) < topVersion(helper, old.map((e) => e.id))) {
     process.exitCode = 1;
     return;
   }

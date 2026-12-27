@@ -54,7 +54,7 @@ At level max, the PreToolUse hook refuses Claude's own Write, Edit or MultiEdit 
 Tune it with `HARNESS_BLOCK_MIN_LINES` (default 40) and `HARNESS_BLOCK_GRACE` (seconds, default 1800). Every decision goes to `hooks.log`.
 
 ### Models
-Nothing is pinned. `helper-models` keeps the lists `agy models` and `grok models` last gave (read again in the background when older than 6 h) and the wrappers take the newest: highest version first; within a Gemini version, a family it doesn't know yet, then neon, carbon, hydrogen, argon; within a Grok version, the plain id before `-fast` variants. A model that times out or is rejected is set aside for 24 h, the last one that worked is used, and the first output line says so.
+Nothing is pinned. `helper-models` keeps the lists `agy models` and `grok models` last gave (read again in the background when older than 6 h) and the wrappers take the newest: highest version first (a name without a number counts as the highest listed); within a Gemini version, a family it doesn't know yet, then helium, neon, carbon, hydrogen, argon; within a Grok version, the plain id before `-fast` variants. A model that times out or is rejected is set aside for 24 h, the last one that worked is used, and the first output line says so.
 
 ```
 helper-models             what would be used now, and what the CLIs offer
@@ -183,7 +183,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 27 December 2026, in the cloud with stand-in CLIs only** (newest-model picking and `ask-swarm`: 54 checks in `tests/models-swarm-test.sh` and 41 in `tests/write-block-test.sh` pass; Claude Code 2.1.358; agy and grok versions not read; `helper-smoke` with the real helpers is still to run on the PC). Last run with the real helpers: 17 December 2026 (write block, max default and `--size` tiers: `helper-smoke` all pass on the PC with real Gemini and Grok; `HELPER_WEB` added. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.341, agy 1.5.24 (not re-read on 17 Dec) and grok 1.0.70.
+**Last verified: 27 December 2026, in the cloud with stand-in CLIs only** (newest-model picking and `ask-swarm`: 60 checks in `tests/models-swarm-test.sh` and 41 in `tests/write-block-test.sh` pass; Claude Code 2.1.358; agy and grok versions not read; `helper-smoke` with the real helpers is still to run on the PC). Last run with the real helpers: 17 December 2026 (write block, max default and `--size` tiers: `helper-smoke` all pass on the PC with real Gemini and Grok; `HELPER_WEB` added. Per-session helper choice 6 December 2026, cloud; 5 December 2026 on the PC). Tested on Windows 11 with Git Bash (Git in `C:\Git`), Claude Code 2.1.341, agy 1.5.24 (not re-read on 17 Dec) and grok 1.0.70.
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
