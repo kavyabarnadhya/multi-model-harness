@@ -82,6 +82,7 @@ Hooks installed by `harness-install-hooks` run in every local session, so you ne
 - Fallback order for code: Gemini, then Grok, then you. `ask-helper` does the first two steps.
 
 ## Your own sub-agents
+- The main session runs on Sonnet (settings `opusplan`: Opus only in plan mode). Planning, tricky bugs and the final review of big changes go to an Opus sub-agent (Agent tool, `model: opus`) with a short brief. Searches, file surveys and mechanical edits go to Haiku or Sonnet sub-agents.
 - Searches and file surveys go to `Explore` (Haiku), chores to `chores` (Haiku), a design question to `opus-advisor` (Opus). These are in `~/.claude/agents/`.
 - Any other sub-agent gets an explicit cheaper model (Haiku or Sonnet). Keep Opus for planning, tricky bugs and the final check.
 - At most 3 sub-agents at once: they all draw on the same Claude plan.
