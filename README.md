@@ -183,7 +183,7 @@ See [docs/FINDINGS.md](docs/FINDINGS.md). It covers the Gemini CLI retirement, a
 
 ## Status
 
-**Last verified: 27 December 2026** (newest-model picking and `ask-swarm`). On the PC with the real helpers (Windows 11, Git Bash in `C:\Git`, Claude Code 2.1.341, agy 1.6.4, grok 1.0.70): `helper-smoke` 18/18. `tests/models-swarm-test.sh` ran there with 58 of 60 passing; the two failing checks have been rewritten and not yet rerun on the PC. In the cloud with stand-in CLIs (Claude Code 2.1.358): all 60 checks and the 41 in `tests/write-block-test.sh` pass. Before that, 17 December 2026 on the PC (write block, max default, `--size` tiers, `HELPER_WEB`); per-session helper choice 6 December 2026 (cloud) and 5 December 2026 (PC).
+**Last verified: 27 December 2026** (newest-model picking and `ask-swarm`). On the PC with the real helpers (Windows 11, Git Bash in `C:\Git`, Claude Code 2.1.341, agy 1.6.4, grok 1.0.70): `helper-smoke` 18/18. All 60 checks in `tests/models-swarm-test.sh` pass there too (two were rewritten after failing on the PC's speed and path style). In the cloud with stand-in CLIs (Claude Code 2.1.358): all 60 checks and the 41 in `tests/write-block-test.sh` pass. Before that, 17 December 2026 on the PC (write block, max default, `--size` tiers, `HELPER_WEB`); per-session helper choice 6 December 2026 (cloud) and 5 December 2026 (PC).
 
 - **Working:** read, review and code tasks for both helpers; worktree mode; quota, timeout and model-error detection; the 5-hour quota memory.
 - **Help wanted: macOS and Linux.** The scripts include fallbacks but haven't been run there. Please open an issue with what you find.
