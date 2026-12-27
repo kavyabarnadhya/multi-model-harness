@@ -102,10 +102,12 @@ printf '%s\n' gemini-xenon-high gemini-helium-high > "$FAKE/gemini-models"; mode
 ok "a list with no numbers at all replaces a numbered one" 'newest "gemini gemini-xenon,"'
 
 # --- background refresh never waits ---
-fresh_state; printf '%s\n' gemini-4-neon-high > "$FAKE/gemini-models"; echo 5 > "$FAKE/list-sleep"
+# Judged by whether the list is still being read when the run returns, not by the run's own speed: a
+# run takes 10 s on a loaded Windows PC.
+fresh_state; printf '%s\n' gemini-4-neon-high > "$FAKE/gemini-models"; echo 30 > "$FAKE/list-sleep"
 s=$(date +%s); r=$(ask-gemini --task review "q" < /dev/null); t=$(( $(date +%s) - s ))
-ok "a run does not wait for the model list (${t}s)" '[ "$t" -lt 5 ] && [[ $r == *gemini-4-hydrogen-high* ]]'
-sleep 7
+ok "a run does not wait for the model list (${t}s of a 30 s read)" '[ ! -s "$HELPER_STATE_DIR/models-gemini" ] && [[ $r == *gemini-4-hydrogen-high* ]]'
+for i in $(seq 1 90); do [ -s "$HELPER_STATE_DIR/models-gemini" ] && break; sleep 1; done
 r=$(ask-gemini --task review "q" < /dev/null); ok "the next run uses the list read in the background" '[[ $r == "[gemini: agy gemini-4-neon-high]"* ]]'
 rm -f "$FAKE/list-sleep"
 
@@ -179,7 +181,8 @@ ok "swarm: all jobs answer" '[ $rc = 0 ]'
 ok "swarm: three code branches, nothing merged" '[ $(git -C "$repo" branch --list "helper/*" | wc -l) = 3 ] && [ $(git -C "$repo" ls-files | wc -l) = 1 ]'
 ok "swarm: at most 2 Gemini jobs at once, and they did run side by side" '[ "$(sort -n "$FAKE/parallel.log" | tail -1)" = 2 ]'
 ok "swarm: grok reviews the gemini code, not the skipped job" 'grep -q -- "-- review of one --" <<< "$r" && grep -q -- "-- review of two --" <<< "$r" && ! grep -q -- "review of three" <<< "$r"'
-ok "swarm: the review runs inside the worktree with the diff" 'grep -q "wt/repo-" "$FAKE/grok-cwd" && grep -q "written by gemini" "$FAKE/grok-prompt"'
+# Git Bash hands the CLI a Windows path, with backslashes.
+ok "swarm: the review runs inside the worktree with the diff" 'grep -qE "wt[/\\\\]repo-" "$FAKE/grok-cwd" && grep -q "written by gemini" "$FAKE/grok-prompt"'
 ok "swarm: web job is grok's" 'grep -A2 "== news" <<< "$r" | grep -q "\[grok"'
 ok "swarm: one Grok job at a time" '[ "$(sort -n "$FAKE/grok-parallel.log" | tail -1)" = 1 ] && [ $(wc -l < "$FAKE/grok-parallel.log") = 3 ]'
 ok "swarm: a good run keeps the write block on" 'grep -q " ok" "$HELPER_STATE_DIR/code-last"'
